@@ -920,10 +920,11 @@ where
                         use crate::application::login::onboarding::{Intent, Request};
                         if matches!(
                             plan.request,
-                            Request::Native(
-                                _,
-                                Intent::Inspect(crate::domain::native::Provider::Agy, _)
-                            )
+                            Request::Agent(crate::domain::native::Provider::Agy)
+                                | Request::Native(
+                                    _,
+                                    Intent::Inspect(crate::domain::native::Provider::Agy, _)
+                                )
                         ) {
                             extended.set(16);
                         }

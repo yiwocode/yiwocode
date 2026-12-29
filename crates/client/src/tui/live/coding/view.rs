@@ -302,7 +302,7 @@ impl Room {
             }
             let ready = revision == state.revision
                 && !active
-                && self.coding.capabilities.branch_available(branch, pi);
+                && self.coding.capabilities.branch_available(branch);
             if !ready {
                 frame.keys = tr(
                     " Session changed · Esc to return ",
@@ -380,7 +380,9 @@ impl Room {
             frame
                 .rows
                 .push(tr("  n   Insert newline", "  n   换行").into());
-            if super::transferable(state) && self.position.uncertain.is_none() {
+            if super::transferable(state, &self.coding.capabilities)
+                && self.position.uncertain.is_none()
+            {
                 frame
                     .rows
                     .push(tr("  x   Switch provider", "  x   切换提供方").into());

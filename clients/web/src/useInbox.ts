@@ -1,6 +1,7 @@
+import { msg } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { type Identity } from "./api";
-import { list } from "./notifications";
+import { list, type Alert } from "./notifications";
 import { useText } from "./UI";
 
 type Mode = "off" | "requesting" | "enabled" | "blocked";
@@ -9,7 +10,7 @@ type Mode = "off" | "requesting" | "enabled" | "blocked";
 export function useInbox(user: Identity, open: () => void, showing: boolean) {
   const t = useText();
   const [mode, change] = useState<Mode>("off");
-  const [count, badge] = useState(0);
+  const [alerts, badge] = useState<Alert[]>([]);
   const follow = useRef(open);
   follow.current = open;
   async function toggle() {
@@ -27,7 +28,7 @@ export function useInbox(user: Identity, open: () => void, showing: boolean) {
       change("blocked");
     }
   }
-  const title = t("YiwoCode · New activity", "YiwoCode · 有新动态");
+  const title = msg(t, "useinbox.yiwocodeNewActivity");
   useEffect(() => {
     const ctl = new AbortController();
     let previous: Set<string> | undefined;
@@ -38,7 +39,7 @@ export function useInbox(user: Identity, open: () => void, showing: boolean) {
         const { items } = await list(user, null, ctl.signal);
         if (ctl.signal.aborted) return;
         const unread = items.filter((item) => !item.read);
-        badge(unread.length);
+        badge(unread);
         if (
           mode === "enabled" &&
           previous &&
@@ -62,7 +63,7 @@ export function useInbox(user: Identity, open: () => void, showing: boolean) {
         }
         previous = new Set(items.map((item) => item.id));
       } catch {
-        if (!ctl.signal.aborted) badge(0);
+        if (!ctl.signal.aborted) badge([]);
       } finally {
         if (!ctl.signal.aborted)
           timer = window.setTimeout(poll, mode === "enabled" ? 2000 : 6000);
@@ -75,5 +76,5 @@ export function useInbox(user: Identity, open: () => void, showing: boolean) {
       active?.close();
     };
   }, [user, mode, title, showing]);
-  return { mode, count, toggle };
+  return { mode, alerts, toggle, badge };
 }

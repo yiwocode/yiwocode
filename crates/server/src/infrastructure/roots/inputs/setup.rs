@@ -29,6 +29,9 @@ pub(crate) fn hostname() -> io::Result<String> {
 }
 
 impl Host for SetupHost {
+    fn hostname(&self) -> io::Result<String> {
+        hostname()
+    }
     fn agy_agents(
         &self,
     ) -> Pin<

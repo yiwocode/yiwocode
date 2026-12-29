@@ -96,17 +96,21 @@ pub(super) fn native_error(e: impl std::error::Error + Send + Sync + 'static) ->
     Failure::Native(Box::new(e)).into()
 }
 
-pub(super) fn namespace(profile: &str) -> Option<&'static str> {
+pub(super) fn binding(profile: &str) -> Option<(Provider, &'static str)> {
     match profile {
-        "codex" | "codex-1" | "codex-2" => Some("codex-native"),
-        "acp" => Some("acp-native"),
-        "pi" => Some("pi-native"),
-        "agy" => Some("agy-native"),
-        "grok" => Some("grok-native"),
-        "claude" => Some("claude-native"),
-        "rpi" => Some("rpi-native"),
+        "codex" | "codex-1" | "codex-2" => Some((Provider::Codex, "codex-native")),
+        "acp" => Some((Provider::Acp, "acp-native")),
+        "pi" => Some((Provider::Pi, "pi-native")),
+        "agy" => Some((Provider::Agy, "agy-native")),
+        "grok" => Some((Provider::Grok, "grok-native")),
+        "claude" => Some((Provider::Claude, "claude-native")),
+        "rpi" => Some((Provider::Rpi, "rpi-native")),
         _ => None,
     }
+}
+
+pub(super) fn namespace(profile: &str) -> Option<&'static str> {
+    binding(profile).map(|(_, namespace)| namespace)
 }
 
 pub(super) async fn target(
@@ -191,15 +195,7 @@ pub(super) async fn target(
         effort: effort.clone(),
         acl: row.try_get("acl")?,
         revision: service,
-        provider: match input.profile.as_str() {
-            "rpi" => Provider::Rpi,
-            "acp" => Provider::Acp,
-            "pi" => Provider::Pi,
-            "agy" => Provider::Agy,
-            "grok" => Provider::Grok,
-            "claude" => Provider::Claude,
-            _ => Provider::Codex,
-        },
+        provider: binding(&input.profile).ok_or(Error::Unsupported)?.0,
     })
 }
 

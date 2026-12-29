@@ -44,7 +44,20 @@ impl Drop for Pending {
         self.task.abort()
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Composer {
+    #[serde(default)]
+    syntax: Option<String>,
+    #[serde(default)]
+    catalog_models: bool,
+    project: bool,
+    device: bool,
+    #[serde(default)]
+    handoff_targets: Vec<String>,
+}
 struct Report {
+    composer: Option<Composer>,
     agent: Option<String>,
     grok_plan: bool,
     grok_directory: bool,
@@ -57,6 +70,7 @@ struct Report {
     claude: Option<yiwocode_protocol::native::inspection::ClaudeSession>,
     notices: Vec<String>,
     details: Vec<String>,
+    observed_offered: bool,
     observed: Vec<String>,
     ready: bool,
     message: &'static str,
@@ -239,7 +253,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
     };
     let mut observed = Vec::new();
     if let Some(list) = data.get("observedMcpTools") {
-        if !super::rpi(state) || data["status"] != "ready" || list.as_array()?.len() > 64 {
+        if data["status"] != "ready" || list.as_array()?.len() > 64 {
             return None;
         }
         for item in list.as_array()? {
@@ -365,8 +379,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
     }
     if let Some(value) = data.get("turnDefaults") {
         use yiwocode_protocol::native::defaults::{DeliveryMode, TurnDefaults};
-        if !(pi(state) || super::rpi(state)) || data["status"] != "ready" || data["state"] != "idle"
-        {
+        if data["status"] != "ready" || data["state"] != "idle" {
             return None;
         }
         let policy: TurnDefaults = serde_json::from_value(value.clone()).ok()?;
@@ -420,8 +433,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
     if let Some(raw) = data.get("sessionTree") {
         use yiwocode_protocol::native::tree::{Kind, Tree};
         let tree: Tree = serde_json::from_value(raw.clone()).ok()?;
-        if !pi(state) && !super::rpi(state)
-            || data["state"] != "idle"
+        if data["state"] != "idle"
             || !entries.contains(&("session.tree", State::Available))
             || !entries.contains(&("session.stats", State::Available))
             || !tree.valid()
@@ -467,14 +479,17 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
                 Kind::ThinkingLevelChange => tr("Reasoning level", "推理强度"),
                 Kind::System => tr("System", "系统"),
                 Kind::User => {
-                    if super::rpi(state) && node.can_fork {
+                    if node.can_fork {
                         branch_points.push(position);
                     }
                     tr("User", "用户")
                 }
                 Kind::Step => tr("Assistant step", "助手步骤"),
                 Kind::Assistant => {
-                    if pi(state) {
+                    if !data["composer"]["forkBeforeUser"]
+                        .as_bool()
+                        .unwrap_or_else(|| super::rpi(state))
+                    {
                         branch_points.push(position);
                     }
                     if node.can_summarize {
@@ -622,8 +637,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
     }
     let resources = if let Some(raw) = data.get("promptResources") {
         let entries_from_host: Vec<Resource> = serde_json::from_value(raw.clone()).ok()?;
-        if !pi(state) && !super::rpi(state)
-            || data["state"] != "idle"
+        if data["state"] != "idle"
             || data["status"] != "ready"
             || !Resource::catalog(&entries_from_host)
             || entries_from_host.iter().any(|r| {
@@ -644,8 +658,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         let rows: Vec<CycleChoice> = serde_json::from_value(value.clone()).ok()?;
         let current = b.model.as_ref()?.as_str();
         let level = b.effort.as_ref()?.as_str();
-        if !pi(state) && !super::rpi(state)
-            || data["state"] != "idle"
+        if data["state"] != "idle"
             || data["status"] != "ready"
             || !cycle::valid(&rows, current)
             || !rows[0].efforts.iter().any(|s| s == level)
@@ -663,6 +676,11 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         vec![]
     };
     Some(Report {
+        composer: data
+            .get("composer")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .ok()?,
         agent,
         grok_plan,
         grok_directory: features
@@ -677,6 +695,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         notices,
         claude,
         details,
+        observed_offered: data.get("observedMcpTools").is_some(),
         observed,
         ready: data["status"] == "ready",
         message: repair.unwrap_or(message),
@@ -689,6 +708,7 @@ impl Menu {
     #[cfg(test)]
     pub(super) fn enable(&mut self, feature: &'static str) {
         self.report = Some(Report {
+            composer: None,
             agent: None,
             grok_plan: false,
             grok_directory: false,
@@ -712,6 +732,7 @@ impl Menu {
             summary_points: vec![],
             notices: vec![],
             details: vec![],
+            observed_offered: false,
             observed: vec![],
             message: "Ready",
             literal: true,
@@ -817,8 +838,59 @@ impl Menu {
     pub(super) fn branch_points(&self) -> &[u32] {
         self.report.as_ref().map_or(&[], |r| &r.branch_points)
     }
-    pub(super) fn branch_available(&self, branch: super::Branch, pi: bool) -> bool {
-        if pi {
+    fn composer(&self) -> Option<&Composer> {
+        self.report.as_ref()?.composer.as_ref()
+    }
+    pub(super) fn catalog_models(&self, state: &Snapshot) -> bool {
+        self.composer()
+            .map_or_else(|| super::codex(state), |c| c.catalog_models)
+    }
+    pub(super) fn tuning(&self, state: &Snapshot) -> bool {
+        self.catalog_models(state)
+            || self.has("reasoning")
+            || self.cycle().len() > 1
+            || self.cycle().first().is_some_and(|c| c.efforts.len() > 1)
+    }
+    fn observed_tools(&self) -> bool {
+        self.report
+            .as_ref()
+            .is_some_and(|r| r.ready && (r.observed_offered || !r.observed.is_empty()))
+    }
+    pub(super) fn inputs(&self) -> Option<(bool, bool)> {
+        self.composer().map(|c| (c.project, c.device))
+    }
+    pub(super) fn handoff(&self, state: &Snapshot) -> Option<&str> {
+        if let Some(c) = self.composer() {
+            return c
+                .handoff_targets
+                .iter()
+                .find(|id| crate::tui::Agent::for_profile(id).is_some())
+                .map(String::as_str);
+        }
+        // Old servers expose only the original two-way native transfer.
+        if super::rpi(state) {
+            Some("claude")
+        } else if super::claude(state) {
+            Some("rpi")
+        } else {
+            None
+        }
+    }
+    pub(super) fn codex_syntax(&self, state: &Snapshot) -> bool {
+        self.composer()
+            .and_then(|c| c.syntax.as_deref())
+            .map_or_else(|| super::codex(state), |s| s == "codex")
+    }
+    fn tree_syntax(&self, state: &Snapshot) -> bool {
+        self.composer()
+            .and_then(|c| c.syntax.as_deref())
+            .map_or_else(|| pi(state) || super::rpi(state), |s| s == "tree")
+    }
+    fn has_tree(&self) -> bool {
+        self.report.as_ref().is_some_and(|r| r.current.is_some())
+    }
+    pub(super) fn branch_available(&self, branch: super::Branch) -> bool {
+        if self.has_tree() {
             !branch.clear
                 && match branch.position {
                     None => self.has("session.clone"),
@@ -887,7 +959,7 @@ impl Menu {
         self.filter.clear();
         self.cursor = None;
     }
-    fn rpi_mcp(&mut self) {
+    fn observed_mcp(&mut self) {
         self.open();
         self.filter = "mcp".into();
         self.invalidate();
@@ -1275,6 +1347,7 @@ impl Room {
             Err(oneshot::error::TryRecvError::Empty) => return false,
             Ok(Ok(data)) => decode(data, self.replay.snapshot(), pending.lookup),
             Ok(Err(Error::Denied | Error::Status(403))) => Some(Report {
+                composer: None,
                 agent: None,
                 grok_plan: false,
                 grok_directory: false,
@@ -1293,6 +1366,7 @@ impl Room {
                 summary_points: vec![],
                 notices: vec![],
                 details: vec![],
+                observed_offered: false,
                 observed: vec![],
                 entries: Vec::new(),
             }),
@@ -1305,8 +1379,7 @@ impl Room {
     }
 
     fn resource_completion(&self) -> Option<&Resource> {
-        if !(pi(self.snapshot()) || super::rpi(self.snapshot()))
-            || (self.caret() < self.draft.len() && !self.draft[self.caret()..].starts_with(' '))
+        if (self.caret() < self.draft.len() && !self.draft[self.caret()..].starts_with(' '))
             || !(self.draft.starts_with("/skill ") || self.draft.starts_with("/template "))
         {
             return None;
@@ -1334,39 +1407,30 @@ impl Room {
                 && slash::query(&self.draft, self.caret()).is_some())
     }
 
-    pub(super) fn can_copy_pi(&self) -> bool {
+    fn idle_source(&self) -> bool {
         let state = self.snapshot();
-        (pi(state) || super::rpi(state))
-            && !state.shared
+        !state.shared
             && state.active_turn.is_none()
             && state.state.as_str() != "archived"
             && self.position.delivery.is_none()
             && self.position.uncertain.is_none()
-            && self.coding.capabilities.has("session.clone")
+    }
+
+    pub(super) fn can_copy_history(&self) -> bool {
+        self.idle_source() && self.coding.capabilities.has("session.clone")
     }
 
     pub(super) fn can_branch(&self, clear: bool) -> bool {
-        let state = self.snapshot();
-        if pi(state) || super::rpi(state) {
-            return !clear
-                && self.can_copy_pi()
-                && self.coding.capabilities.has("session.fork")
-                && !self.coding.capabilities.branch_points().is_empty();
-        }
-        (super::claude(state) || super::codex(state) || super::grok(state))
-            && !state.shared
-            && state.active_turn.is_none()
-            && state.state.as_str() != "archived"
-            && self.position.delivery.is_none()
-            && self.position.uncertain.is_none()
-            && self.coding.capabilities.has("session.fork")
-            && ((super::codex(state) || super::grok(state)) && !clear
-                || self.coding.capabilities.claude().is_some_and(|info| {
-                    info.resumed
-                        && (!clear
-                            || self.coding.capabilities.has("display.clear")
-                                && info.session_actions.iter().any(|a| a == "clear"))
-                }))
+        let menu = &self.coding.capabilities;
+        self.idle_source()
+            && menu.has("session.fork")
+            && (!menu.has_tree() || !menu.branch_points().is_empty())
+            && menu.claude().is_none_or(|info| info.resumed)
+            && (!clear
+                || menu.has("display.clear")
+                    && menu
+                        .claude()
+                        .is_some_and(|info| info.session_actions.iter().any(|a| a == "clear")))
     }
 
     fn slash_items(&self) -> Vec<&'static str> {
@@ -1381,48 +1445,38 @@ impl Room {
 
     fn offered_commands(&self) -> Vec<&'static str> {
         let mut items = vec!["status"];
-        if super::rpi(self.snapshot()) {
+        if self.coding.capabilities.observed_tools() {
             items.push("mcp");
         }
         if self.position.delivery.is_none()
             && self.position.uncertain.is_none()
             && self.snapshot().active_turn.is_none()
         {
-            if (super::claude(self.snapshot())
-                || pi(self.snapshot())
-                || super::rpi(self.snapshot()))
-                && self.coding.capabilities.has("reasoning")
+            if self.coding.capabilities.tuning(self.snapshot())
+                && !self.coding.capabilities.codex_syntax(self.snapshot())
             {
                 items.push("effort");
             }
             let menu = &self.coding.capabilities;
-            if (super::agy(self.snapshot()) || super::grok(self.snapshot()))
-                && menu.has("permission.mode")
-            {
-                items.push("mode");
-            }
-            if super::grok(self.snapshot()) && menu.has("tools.select") {
-                items.push("tools");
-            }
-            if super::grok(self.snapshot()) && menu.has("prompt.append") {
-                items.push("append");
-            }
-            if (super::agy(self.snapshot()) || super::grok(self.snapshot()))
-                && menu.has("output.structured")
-            {
-                items.push("json");
-            }
-            if super::codex(self.snapshot()) {
-                if menu.has("agent.delegate") {
-                    items.push("subagent");
+            for (feature, name) in [
+                ("permission.mode", "mode"),
+                ("tools.select", "tools"),
+                ("prompt.append", "append"),
+                ("output.structured", "json"),
+                ("agent.delegate", "subagent"),
+            ] {
+                if menu.has(feature) {
+                    items.push(name);
                 }
+            }
+            if menu.codex_syntax(self.snapshot()) {
                 for entry in shortcuts::codex_commands() {
                     if menu.has(entry.feature) && !items.contains(&entry.name) {
                         items.push(entry.name);
                     }
                 }
             }
-            if pi(self.snapshot()) || super::rpi(self.snapshot()) {
+            if menu.tree_syntax(self.snapshot()) {
                 for entry in shortcuts::pi_commands() {
                     if menu.has(entry.feature)
                         && (entry.kind != shortcuts::PiKind::Cycle || menu.cycle().len() > 1)
@@ -1431,9 +1485,7 @@ impl Room {
                     }
                 }
             }
-            if super::claude(self.snapshot())
-                && let Some(info) = menu.claude()
-            {
+            if let Some(info) = menu.claude() {
                 for item in shortcuts::inspections() {
                     let available = if matches!(item.name, "history" | "records") {
                         info.history_probe
@@ -1450,7 +1502,7 @@ impl Room {
                     }
                 }
             }
-            if self.can_copy_pi() {
+            if self.can_copy_history() {
                 items.push("clone");
             }
             for (feature, name) in [
@@ -1494,7 +1546,7 @@ impl Room {
 
     pub(super) fn slash_hint(&self) -> Option<String> {
         if self.editor_active()
-            && super::codex(self.snapshot())
+            && self.coding.capabilities.codex_syntax(self.snapshot())
             && let Some(name) = self
                 .draft
                 .trim_start()
@@ -1569,8 +1621,8 @@ impl Room {
                 .into(),
             );
         }
-        if (pi(self.snapshot()) || super::rpi(self.snapshot()))
-            && self.editor_active()
+        if self.editor_active()
+            && !self.coding.capabilities.resources().is_empty()
             && (self.draft.starts_with("/template ") || self.draft.starts_with("/skill "))
         {
             let menu = &self.coding.capabilities;
@@ -1853,6 +1905,9 @@ impl Room {
                         "RPi · MCP setup and observed tools",
                         "RPi · MCP 配置与已观察工具",
                     ),
+                    "mcp" if self.coding.capabilities.observed_tools() => {
+                        tr("Observed tools", "已观察工具")
+                    }
                     "mcp" => tr(
                         "Claude · connect configured service",
                         "Claude · 连接已配置服务",
@@ -2140,10 +2195,10 @@ impl Room {
                     }
                     if k.code == Key::Enter
                         && name == "mcp"
-                        && super::rpi(self.replay.snapshot())
+                        && menu.observed_tools()
                         && !self.draft.trim().contains(char::is_whitespace)
                     {
-                        menu.rpi_mcp();
+                        menu.observed_mcp();
                         return Some(Command::Stay);
                     }
                     if k.code == Key::Enter && name == "status" {
@@ -2169,8 +2224,7 @@ impl Room {
                         && ((name == "effort" && self.draft.trim() == "/effort")
                             || (name == "model"
                                 && self.draft.trim() == "/model"
-                                && (pi(self.replay.snapshot())
-                                    || super::rpi(self.replay.snapshot()))))
+                                && !menu.cycle().is_empty()))
                     {
                         menu.cursor = None;
                         return Some(Command::Open('h'));
@@ -2294,12 +2348,11 @@ impl Room {
         let clear = branch.clear;
         prompts.check().await?;
         let state = self.snapshot();
-        if !self
-            .coding
-            .capabilities
-            .branch_available(branch, pi(state) || super::rpi(state))
-            || !(if pi(state) || super::rpi(state) {
-                self.can_copy_pi()
+        let menu = &self.coding.capabilities;
+        let copy = menu.has_tree() && branch.position.is_none();
+        if !menu.branch_available(branch)
+            || !(if copy {
+                self.can_copy_history()
             } else {
                 self.can_branch(clear)
             })
@@ -2320,7 +2373,7 @@ impl Room {
         };
         let title = format!(
             "{} · {:.8} · {}",
-            if (pi(state) || super::rpi(state)) && branch.position.is_none() {
+            if copy {
                 tr("Copy", "副本")
             } else if clear {
                 tr("Fresh session", "新会话")
@@ -2386,7 +2439,7 @@ impl Room {
         match self.draft.trim() {
             "/effort" => self.slash_items().contains(&"effort"),
             "/model" => {
-                (pi(self.snapshot()) || super::rpi(self.snapshot()))
+                !self.coding.capabilities.cycle().is_empty()
                     && self.slash_items().contains(&"model")
             }
             _ => false,
@@ -2434,9 +2487,8 @@ impl Room {
         if self.turn_settings_command() {
             return Command::Open('h');
         }
-        if (pi(self.snapshot()) || super::rpi(self.snapshot()))
-            && let Some(op @ ("/bash" | "/bug-summary" | "/extension")) =
-                self.draft.split_whitespace().next()
+        if let Some(op @ ("/bash" | "/bug-summary" | "/extension")) =
+            self.draft.split_whitespace().next()
         {
             let flags = self.menu_flags();
             if (if op == "/extension" {
@@ -2452,15 +2504,15 @@ impl Room {
             }
             return Command::Stay;
         }
-        if (pi(self.snapshot()) || super::rpi(self.snapshot()))
-            && self.draft.split_whitespace().next() == Some("/export")
+        if self.draft.split_whitespace().next() == Some("/export")
+            && self.coding.capabilities.has("session.export")
         {
             return self.export_format().map_or(Command::Stay, Command::Export);
         }
         let menu = &mut self.coding.capabilities;
         let draft = self.draft.trim();
-        if draft == "/mcp" && super::rpi(self.replay.snapshot()) {
-            menu.rpi_mcp();
+        if draft == "/mcp" && menu.observed_tools() {
+            menu.observed_mcp();
             return Command::Stay;
         }
         if draft == "/status" {
@@ -2474,7 +2526,7 @@ impl Room {
             self.notice = format!("{} · /status", report.message);
             return Command::Stay;
         }
-        if super::codex(self.replay.snapshot())
+        if menu.codex_syntax(self.replay.snapshot())
             && let Some(name) = draft.strip_prefix('/').and_then(|s| s.split(' ').next())
             && shortcuts::codex_commands().iter().any(|e| e.name == name)
         {
@@ -2495,9 +2547,7 @@ impl Room {
             .into();
             return Command::Stay;
         }
-        if (pi(self.replay.snapshot()) || super::rpi(self.replay.snapshot()))
-            && menu.resource(&self.draft).is_some()
-        {
+        if menu.resource(&self.draft).is_some() {
             if self.position.context.active()
                 || self.position.delivery.is_some()
                 || self.replay.snapshot().active_turn.is_some()
@@ -2511,7 +2561,7 @@ impl Room {
             }
             return action;
         }
-        if pi(self.replay.snapshot()) && draft.starts_with("/tree ") {
+        if menu.has("session.tree.navigate") && draft.starts_with("/tree ") {
             if menu.navigation(&self.draft).is_some()
                 && self.position.delivery.is_none()
                 && !self.position.context.active()
@@ -2542,12 +2592,6 @@ impl Room {
         }
         if let Some(name) = action_name(&self.draft)
             && name.strip_prefix('/').and_then(shortcuts::action).is_some()
-            && (super::claude(self.replay.snapshot())
-                || (super::grok(self.replay.snapshot()) && matches!(name, "/append" | "/tools"))
-                || ((super::agy(self.replay.snapshot()) || super::grok(self.replay.snapshot()))
-                    && matches!(name, "/json" | "/mode"))
-                || ((pi(self.replay.snapshot()) || super::rpi(self.replay.snapshot()))
-                    && name == "/rename"))
             && self.position.delivery.is_none()
             && self.replay.snapshot().active_turn.is_none()
         {
@@ -2569,22 +2613,7 @@ impl Room {
                 && let Some((choice, _)) = menu.choice(&self.draft)
                 && menu.has(choice.feature())
                 && (!choice.requires_shell() || menu.has("tools.shell"))
-                && (pi(self.replay.snapshot())
-                    || super::rpi(self.replay.snapshot())
-                    || (super::grok(self.replay.snapshot()) && choice.grok_tool().is_some())
-                    || (super::grok(self.replay.snapshot())
-                        && matches!(
-                            choice,
-                            yiwocode_protocol::native::turn::Choice::AppendPreset(_)
-                        ))
-                    || ((super::agy(self.replay.snapshot())
-                        || super::grok(self.replay.snapshot()))
-                        && matches!(
-                            choice,
-                            yiwocode_protocol::native::turn::Choice::OutputFields(_)
-                                | yiwocode_protocol::native::turn::Choice::PermissionMode(_)
-                        ))
-                    || menu.claude().is_some_and(|info| choice.available(info)))
+                && menu.claude().is_none_or(|info| choice.available(info))
             {
                 return action;
             }
@@ -2610,7 +2639,6 @@ impl Room {
             return Command::Stay;
         }
         if self.draft.starts_with("/subagent ")
-            && (pi(self.replay.snapshot()) || super::codex(self.replay.snapshot()))
             && menu.has("agent.delegate")
             && self.position.delivery.is_none()
         {
@@ -2791,6 +2819,22 @@ mod tests {
         menu.open();
         assert!(menu.scoped.is_none());
         assert!(menu.report.is_none());
+    }
+
+    #[test]
+    fn partial_transport_keeps_observations_and_model_choices() {
+        let mut room = super::super::tests::room(1, "");
+        let menu = &mut room.coding.capabilities;
+        menu.enable("reasoning");
+        let report = menu.report.as_mut().unwrap();
+        report.composer = Some(
+            serde_json::from_str(r#"{"project":true,"device":false,"catalogModels":true}"#)
+                .unwrap(),
+        );
+        report.observed.push("mcp__fixture__list".into());
+        assert_eq!(menu.inputs(), Some((true, false)));
+        assert!(room.offered_commands().contains(&"mcp"));
+        assert!(room.coding.capabilities.tuning(room.snapshot()));
     }
 
     #[test]

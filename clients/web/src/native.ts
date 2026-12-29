@@ -90,6 +90,58 @@ function grokConfiguration(raw: unknown) {
   };
 }
 
+// Adapter transport support, distinct from the current turn's effective features.
+export function parseComposer(raw: unknown) {
+  if (raw === undefined) return;
+  const {
+    project,
+    device,
+    catalogModels,
+    profileSlots,
+    optionalReads,
+    plan,
+    bang,
+    syntax,
+    forkBeforeUser,
+    handoffTargets,
+    handoffEffort,
+  } = record(raw);
+  check(
+    (syntax === undefined || typeof syntax === "string") &&
+      (forkBeforeUser === undefined || typeof forkBeforeUser === "boolean"),
+  );
+  check(
+    (bang === undefined || typeof bang === "boolean") &&
+      (handoffEffort == null || typeof handoffEffort === "string"),
+  );
+  check(handoffTargets === undefined || Array.isArray(handoffTargets));
+  const targets = handoffTargets?.filter(
+    (key: unknown): key is Provider =>
+      typeof key === "string" && Object.hasOwn(agentNames, key),
+  );
+  check(
+    (profileSlots === undefined || typeof profileSlots === "boolean") &&
+      typeof project === "boolean" &&
+      typeof device === "boolean" &&
+      typeof catalogModels === "boolean" &&
+      typeof optionalReads === "boolean" &&
+      typeof plan === "boolean",
+  );
+  return {
+    project,
+    device,
+    catalogModels,
+    profileSlots,
+    optionalReads,
+    plan,
+    bang,
+    syntax,
+    forkBeforeUser,
+    handoffTargets: targets,
+    handoffEffort,
+  };
+}
+
 export function parseNative(
   data: Record<string, unknown>,
   workspaceId: string,
@@ -248,8 +300,13 @@ export function parseNative(
       }
     }
   }
+  const composer = parseComposer(data.composer);
   return {
     provider,
+    profileSlots:
+      composer?.profileSlots ??
+      (profiles.length > 0 || composer?.catalogModels === true),
+    composer,
     revision,
     agyAgents,
     agyRoleCheckFailed: data.agyRoleCheckFailed === true,
@@ -279,22 +336,12 @@ export async function createNative(
   signal: AbortSignal,
   title = "",
 ) {
-  check(
-    available(native, profile) &&
-      (profile.slot === 0 ||
-        matching(native, profile)?.revision === profile.revision),
-  );
-  const id = profile.slot ? "codex-" + profile.slot : native.provider;
+  check(validProfile(native, profile));
+  const id = profile.slot
+    ? native.provider + "-" + profile.slot
+    : native.provider;
   const revision =
-    native.provider === "codex" && !profile.slot
-      ? (profile.serviceRevision ?? 1)
-      : profile.slot ||
-          native.provider === "agy" ||
-          native.provider === "acp" ||
-          native.provider === "pi" ||
-          native.provider === "rpi"
-        ? profile.revision || 1
-        : 1;
+    (!profile.slot && profile.serviceRevision) || profile.revision || 1;
   const { model, effort } = profile;
   const project = Array.from(target.name).slice(0, 100).join("");
   const started = new Date().toISOString().slice(0, 19).replace("T", " ");
@@ -320,6 +367,14 @@ export async function createNative(
       room.native.root === native.root,
   );
   return room;
+}
+
+export function validProfile(native: Native, profile: Profile) {
+  return (
+    available(native, profile) &&
+    (profile.slot === 0 ||
+      matching(native, profile)?.revision === profile.revision)
+  );
 }
 
 export function available(native: Native, profile: Profile) {
@@ -359,7 +414,6 @@ export async function discover(
   provider: Provider,
   change?: Choice,
 ) {
-  check(!change || provider === "codex");
   const query = new URLSearchParams();
   if (target.managed && !change)
     query.set("workspaceId", id(target.workspaceId));

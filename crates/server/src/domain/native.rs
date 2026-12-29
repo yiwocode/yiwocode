@@ -20,6 +20,66 @@ pub(crate) enum Provider {
     Acp,
 }
 
+/// Wire operations supported by the adapter. A transport option is never
+/// authorization. The live catalog, workspace and request policy still apply.
+impl Provider {
+    pub(crate) fn project_input(self) -> bool {
+        self.device_input() || self == Self::Claude
+    }
+
+    pub(crate) fn device_input(self) -> bool {
+        matches!(self, Self::Pi | Self::Rpi | Self::Codex)
+    }
+
+    pub(crate) fn profile_slots(self) -> bool {
+        self == Self::Codex
+    }
+
+    pub(crate) fn catalog_models(self) -> bool {
+        self == Self::Codex
+    }
+
+    pub(crate) fn optional_reads(self) -> bool {
+        self == Self::Pi
+    }
+
+    pub(crate) fn plan_input(self) -> bool {
+        matches!(self, Self::Agy | Self::Grok)
+    }
+
+    pub(crate) fn handoff_targets(self) -> &'static [&'static str] {
+        match self {
+            Self::Rpi => &["claude"],
+            Self::Claude => &["rpi"],
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn handoff_effort(self) -> Option<&'static str> {
+        (self == Self::Claude).then_some("default")
+    }
+
+    pub(crate) fn command_syntax(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Pi | Self::Rpi => "tree",
+            _ => "structured",
+        }
+    }
+
+    pub(crate) fn fork_before_user(self) -> bool {
+        self == Self::Rpi
+    }
+
+    pub(crate) fn bang_input(self) -> bool {
+        !matches!(self, Self::Grok | Self::Acp)
+    }
+
+    pub(crate) fn literal_input(self) -> bool {
+        matches!(self, Self::Pi | Self::Claude | Self::Codex)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
     Ready,

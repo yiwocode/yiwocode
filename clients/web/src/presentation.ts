@@ -1,3 +1,4 @@
+import { preference, type Preference } from "./i18n";
 import { createContext, useEffect, useState } from "react";
 export type Permission = "ask" | "view" | "plan";
 export type ThinkingMode = "compact" | "fixed" | "status";
@@ -7,15 +8,21 @@ export const ChangeThinking = createContext<(mode: ThinkingMode) => void>(
 export const ThinkingPreference = createContext<ThinkingMode>("compact");
 export type Presentation = {
   theme: string;
-  zh: boolean;
+  language: Preference;
   enter: boolean;
   notify?: boolean;
   trace?: boolean;
   still?: boolean;
   side?: boolean;
+  pins?: string[];
+  folded?: string[];
+  aliases?: [string, string][];
+  metricOrder?: string[];
+  hiddenMetrics?: string[];
   size?: number;
   servers?: { url: string; name: string }[];
   permission?: Permission;
+  agents?: string[];
   preferred?: {
     agent: string;
     id: string;
@@ -48,7 +55,6 @@ function load(key: string): Presentation | undefined {
   if (
     data &&
     ["dark", "light", "system"].includes(data.theme) &&
-    typeof data.zh === "boolean" &&
     typeof data.enter === "boolean"
   )
     return {
@@ -63,6 +69,22 @@ function load(key: string): Presentation | undefined {
             typeof item.name === "string",
         ),
       }),
+      ...Object.fromEntries(
+        ["pins", "folded", "metricOrder", "hiddenMetrics"]
+          .filter(
+            (key) =>
+              Array.isArray(data[key]) &&
+              data[key].every((item: unknown) => typeof item === "string"),
+          )
+          .map((key) => [key, data[key]]),
+      ),
+      ...(Array.isArray(data.aliases) &&
+        data.aliases.every(
+          (p: unknown) =>
+            Array.isArray(p) &&
+            p.length === 2 &&
+            p.every((s) => typeof s === "string"),
+        ) && { aliases: data.aliases }),
       notify: data.notify !== false,
       permission:
         data.permission === "view" || data.permission === "plan"
@@ -72,13 +94,18 @@ function load(key: string): Presentation | undefined {
       still: data.still === true,
       side: data.side !== false,
       size: [14, 15, 17].includes(data.size) ? data.size : 15,
+      ...(Array.isArray(data.agents) && {
+        agents: data.agents
+          .filter((v: unknown) => typeof v === "string")
+          .slice(0, 64),
+      }),
       ...(typeof data.preferred?.agent === "string" &&
       typeof data.preferred.id === "string" &&
       typeof data.preferred.effort === "string"
         ? { preferred: data.preferred }
         : {}),
       theme: data.theme,
-      zh: data.zh,
+      language: preference(data.language, data.zh),
       enter: data.enter,
       thinking:
         data.thinking === "fixed" || data.thinking === "status"
@@ -116,7 +143,7 @@ export function usePresentation(owner: string) {
   const value: Presentation = choices.get(owner) ??
     saved?.value ?? {
       theme: "system",
-      zh: navigator.language.startsWith("zh"),
+      language: choices.get("")?.language ?? "system",
       enter: true,
       thinking: "compact" as const,
     };

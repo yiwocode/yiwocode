@@ -1,3 +1,7 @@
+import { msg } from "./i18n";
+import { languages, preference, translator, resolveLanguage } from "./i18n";
+import { connect, returnOrigin } from "./servers";
+import { destination } from "./api";
 import { createRoot } from "react-dom/client";
 import { useState, useEffect, useRef } from "react";
 import {
@@ -23,6 +27,7 @@ import { Studio } from "./Studio";
 import "./design.css";
 import "./application.css";
 
+returnOrigin();
 type Operation = () => Promise<boolean>;
 function SignIn({
   session,
@@ -33,6 +38,7 @@ function SignIn({
   run: (op: Operation) => void;
   busy: boolean;
 }) {
+  const [server, address] = useState("");
   const t = useText(),
     look = useLook();
   const {
@@ -56,23 +62,61 @@ function SignIn({
       <div className="row brand">
         {logo}YiwoCode
         <span className="grow" />
-        <button
-          type="button"
-          className="mute"
-          onClick={() => look.choose({ ...look.value, zh: !look.value.zh })}
+        <select
+          aria-label={msg(t, "settings.language")}
+          value={look.value.language}
+          onChange={(e) =>
+            look.choose({ ...look.value, language: preference(e.target.value) })
+          }
         >
-          {t("中文", "English")}
-        </button>
+          <option value="system">{msg(t, "settings.system")}</option>
+          {languages.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name}
+            </option>
+          ))}
+        </select>
       </div>
       <h2>{title}</h2>
       <small>{location.host}</small>
+      {guest && (
+        <details>
+          <summary>{msg(t, "studio.switchServer")}</summary>
+          {returnOrigin() && (
+            <button type="button" onClick={() => connect(returnOrigin()!, t)}>
+              {msg(t, "studio.returnTo")} · {returnOrigin()}
+            </button>
+          )}
+          <input
+            className="field"
+            type="text"
+            aria-label={msg(t, "settings.serverAddress")}
+            placeholder="https://…"
+            value={server}
+            onChange={(e) => address(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                connect(server, t);
+              }
+            }}
+          />
+          <button
+            type="button"
+            disabled={!destination(server, location.href)}
+            onClick={() => connect(server, t)}
+          >
+            {msg(t, "settings.connect")}
+          </button>
+        </details>
+      )}
       {codes.length ? (
         <pre className="terminal">{codes.join("\n")}</pre>
       ) : (
         <>
           {guest && (
             <label>
-              {t("Username", "用户名")}
+              {msg(t, "main.username")}
               <input
                 className="field"
                 autoComplete="username"
@@ -84,7 +128,7 @@ function SignIn({
           )}
           {!challenge && !enrollment && (
             <label>
-              {t("Password", "密码")}
+              {msg(t, "main.password")}
               <input
                 type="password"
                 className="field"
@@ -96,7 +140,7 @@ function SignIn({
           )}
           {password && (
             <label>
-              {t("New password", "新密码")}
+              {msg(t, "main.newPassword")}
               <input
                 type="password"
                 className="field"
@@ -109,20 +153,23 @@ function SignIn({
           {session.state === "guest" && session.canEnrollMfa && (
             <label className="row">
               <input type="checkbox" name="enrollMfa" />
-              {t("Set up two-factor authentication", "设置双因素验证")}
+              {msg(t, "access.setUpTwoFactorAuthentication")}
             </label>
           )}
           {enrollment && (
             <p>
-              {t("Add this key to your authenticator", "将此密钥添加到验证器")}
+              {msg(t, "main.addThisKeyToYourAuthenticator")}
+              <a className="accent" rel="noreferrer" href={enrollment.uri}>
+                {msg(t, "access.openAuthenticator")}
+              </a>
               <code>{enrollment.secret}</code>
             </p>
           )}
           {(challenge || factor || enrollment) && (
             <label>
               {enrollment
-                ? t("Verification code", "验证码")
-                : t("Verification or recovery code", "验证码或恢复码")}
+                ? msg(t, "settings.verificationCode")
+                : msg(t, "main.verificationOrRecoveryCode")}
               <input
                 name="code"
                 autoComplete="one-time-code"
@@ -135,10 +182,10 @@ function SignIn({
       )}
       <button className="primary" disabled={busy}>
         {codes.length
-          ? t("I saved my codes", "已保存恢复码")
+          ? msg(t, "main.iSavedMyCodes")
           : guest
             ? title
-            : t("Continue", "继续")}
+            : msg(t, "settings.continue2")}
       </button>
       {!guest && (
         <button
@@ -151,7 +198,7 @@ function SignIn({
             })
           }
         >
-          {t("Cancel", "取消")}
+          {msg(t, "actions.cancel")}
         </button>
       )}
     </form>
@@ -171,9 +218,16 @@ function Application() {
       ? JSON.stringify([session.serverId, session.username])
       : "";
   const look = usePresentation(owner),
-    { zh, theme, thinking } = look.value,
+    { language, theme, thinking } = look.value,
     dark = useMedia("(prefers-color-scheme: dark)");
-  const t = (en: string, cn: string) => (zh ? cn : en);
+  const [locales, updateLocales] = useState(navigator.languages);
+  useEffect(() => {
+    const update = () => updateLocales(navigator.languages);
+    window.addEventListener("languagechange", update);
+    return () => window.removeEventListener("languagechange", update);
+  }, []);
+  const resolved = resolveLanguage(language, locales);
+  const t = translator(resolved);
   useHints();
   useEffect(() => {
     document.documentElement.classList.toggle("still", !!look.value.still);
@@ -184,12 +238,13 @@ function Application() {
   }, [look.value.size, look.value.still]);
   useEffect(() => {
     const root = document.documentElement;
-    root.lang = zh ? "zh-CN" : "en";
+    root.lang = resolved.locale;
+    root.dir = resolved.dir;
     root.classList.toggle(
       "dark",
       theme === "dark" || (theme === "system" && dark),
     );
-  }, [theme, dark, zh]);
+  }, [theme, dark, resolved.locale, resolved.dir]);
   function reset() {
     set(undefined);
     wait(true);
@@ -288,15 +343,10 @@ function Application() {
             {codes !== undefined ? (
               <main className="stack grow empty">
                 {codes === null ? (
-                  <p role="status">{t("Verifying…", "正在验证…")}</p>
+                  <p role="status">{msg(t, "main.verifying")}</p>
                 ) : (
                   <>
-                    <p>
-                      {t(
-                        "Save your recovery codes before signing in again.",
-                        "请保存恢复码再重新登录。",
-                      )}
-                    </p>
+                    <p>{msg(t, "main.saveYourRecoveryCodesBeforeSigningIn")}</p>
                     <pre className="terminal">{codes.join("\n")}</pre>
                     <button
                       className="primary"
@@ -305,17 +355,14 @@ function Application() {
                         expire();
                       }}
                     >
-                      {t("Saved, sign in", "已保存，重新登录")}
+                      {msg(t, "main.savedSignIn")}
                     </button>
                   </>
                 )}
               </main>
             ) : blocked ? (
               <main className="empty stack grow">
-                {t(
-                  "Clear this site's data before continuing.",
-                  "请清除此站点的数据后再继续。",
-                )}
+                {msg(t, "main.clearThisSiteSDataBeforeContinuing")}
               </main>
             ) : session?.state === "authenticated" && look.ready ? (
               <Studio
@@ -338,7 +385,7 @@ function Application() {
                       reset();
                     }}
                   >
-                    {t("Reconnect", "重新连接")}
+                    {msg(t, "inspector.reconnect")}
                   </button>
                 )}
               </main>
@@ -350,10 +397,7 @@ function Application() {
                 onClick={() => fail(undefined)}
               >
                 {errorHint(error, t) ||
-                  t(
-                    "Check your connection and sign-in details.",
-                    "请检查连接和登录信息。",
-                  )}
+                  msg(t, "main.checkYourConnectionAndSignInDetails")}
               </button>
             )}
           </ChangeThinking.Provider>

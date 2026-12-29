@@ -165,3 +165,19 @@ export async function matchingTurn(
       matchesReport(patch, data.patches.get("worktree:" + path) ?? ""),
   );
 }
+
+// A whole-file write also affects the old name of a rename. Never flatten
+// a partial selection or remove an index entry without a matching receipt.
+export function editable(
+  status: Pick<Status, "files" | "staged">,
+  row: Row,
+  owned: Row[],
+) {
+  const overlaps = (other: Row) =>
+    [other.path, other.original].some(
+      (path) => path && (path === row.path || path === row.original),
+    );
+  return row.scope === "staged"
+    ? !status.files.some(overlaps) && owned.some((item) => sameRow(item, row))
+    : !status.staged.some(overlaps);
+}

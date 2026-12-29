@@ -63,6 +63,14 @@ class ProjectTests(unittest.TestCase):
         root = picker("")
         self.assertEqual(root["directories"], ["notes", "repo"])
         self.assertTrue(root["host"])
+        # Setup is available without selecting or even registering a project.
+        host_agent = "projects/agents?provider=rpi"
+        self.assertEqual(self.request(address, host_agent, 200, admin)[0],
+                         dict(host=root["host"], provider="rpi", status="missing", modelCount=0,
+                              login="rpi auth login <provider>"))
+        self.request(address, host_agent, 403, member)
+        self.request(address, "projects/agents", 400, admin)
+        self.request(address, host_agent + "&provider=pi", 400, admin)
         self.assertFalse(picker("notes")["git"])
         self.assertEqual(picker("repo"), dict(path="repo", git=True, host=root["host"], directories=["源码"]))
         for path in ["..", "missing", "repo/..", "/absolute", "secret.txt", "link"]:
@@ -73,26 +81,34 @@ class ProjectTests(unittest.TestCase):
         base = "projects/" + project["id"]
         native = base + "/native"
         result = self.request(address, native, 200, admin)[0]
+        common = dict(project=True, device=True, catalogModels=False, profileSlots=False, optionalReads=False,
+                      plan=False, bang=True, syntax="tree", forkBeforeUser=False, handoffTargets=[], handoffEffort=None)
+        self.assertEqual(result.pop("composer"), dict(common, catalogModels=True, profileSlots=True, syntax="codex"))
         self.assertEqual(result, dict(host=root["host"], root="repo", git=True,
                                       workspaceId=project["workspaceId"], canManage=True,
                                       status="missing", version=None, models=[], profiles=[]))
         pi = native + "?provider=pi"
-        self.assertEqual(self.request(address, pi, 200, admin)[0], result)
+        self.assertEqual(self.request(address, pi, 200, admin)[0],
+                         dict(result, composer=dict(common, optionalReads=True)))
         self.request(address, pi, 404, member)
         rpi = native + "?provider=rpi"
-        self.assertEqual(self.request(address, rpi, 200, admin)[0], result)
+        self.assertEqual(self.request(address, rpi, 200, admin)[0],
+                         dict(result, composer=dict(common, forkBeforeUser=True, handoffTargets=["claude"])))
         self.request(address, rpi, 404, member)
         self.request(address, native + "?provider=unknown", 400, admin)
         self.request(address, native, 404, member)
         grant = base + "/members/member"
         self.request(address, grant, 200, {**admin, "If-Match": '"1"', "Idempotency-Key": "view"},
                      dict(scope="view"), method="PUT")
+        self.assertNotIn("root", self.request(address, base + "/workspaces", 200, member)[0]["items"][0])
         self.request(address, native, 403, member)
         self.request(address, pi, 403, member)
         self.request(address, rpi, 403, member)
+        self.request(address, host_agent, 403, member)
         self.request(address, grant, 200, {**admin, "If-Match": '"2"', "Idempotency-Key": "execute"},
                      dict(scope="execute"), method="PUT")
         self.assertFalse(self.request(address, native, 200, member)[0]["canManage"])
+        self.assertEqual(self.request(address, host_agent, 200, member)[0]["status"], "missing")
         body = dict(action="save", workspaceId=project["workspaceId"], slot=1, revision=0,
                     name="Example", model="sample", effort="low")
         for user, status, change in [(member, 403, {}), (admin, 409, {}), (admin, 400, dict(executable="test")),
@@ -103,8 +119,10 @@ class ProjectTests(unittest.TestCase):
                          {**body, **change}, method="PUT")
         self.request(address, grant, 204, {**admin, "If-Match": '"3"', "Idempotency-Key": "revoke"},
                      method="DELETE")
+        self.request(address, host_agent, 403, member)
         rpi = native + "?provider=rpi"
-        self.assertEqual(self.request(address, rpi, 200, admin)[0], result)
+        self.assertEqual(self.request(address, rpi, 200, admin)[0],
+                         dict(result, composer=dict(common, forkBeforeUser=True, handoffTargets=["claude"])))
         self.request(address, rpi, 404, member)
         self.request(address, native + "?provider=unknown", 400, admin)
         self.request(address, native, 404, member)
@@ -1996,7 +2014,7 @@ class ProjectTests(unittest.TestCase):
         path = "projects/" + project["id"]
         workspaces = path + "/workspaces"
         ws, _ = self.request(self.address, workspaces, 200, self.admin)
-        self.assertEqual(ws["items"], [{"id": project["workspaceId"], "default": True,
+        self.assertEqual(ws["items"], [{"id": project["workspaceId"], "default": True, "root": "plain",
                                         "gitWrite": True, "execute": True, "writableOverlap": False, "busy": False}])
         self.request(self.address, workspaces, 404, self.member)
         self.assertEqual(self.request(self.address, "projects", 200, self.member)[0]["items"], [])

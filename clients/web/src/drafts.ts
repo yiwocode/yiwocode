@@ -1,6 +1,6 @@
 import type { Permission } from "./presentation";
 import type { Anchor } from "./LineReview";
-import { restoreInputs, type TurnInputs } from "./turnInputs";
+import { referenceLabel, restoreInputs, type TurnInputs } from "./turnInputs";
 import { record, text, type Identity } from "./api";
 import type { Delivery } from "./commands";
 import { check, draftScope, sequence, type Snapshot } from "./sessions";
@@ -43,6 +43,9 @@ type Composition = {
 };
 
 type Saved = {
+  elapsed?: { turnId: string; seconds: number };
+  records?: { turnId: string; inputs: TurnInputs; length: number }[];
+
   permission?: Permission | undefined;
   modelChoice?: Pick<TurnInputs, "modelForTurn" | "effort"> | undefined;
   composition: Composition;
@@ -51,6 +54,41 @@ type Saved = {
   reading: Reading | null;
   focus: "log" | "composer";
 };
+
+function receiptFor(turnId: string, inputs: TurnInputs) {
+  return {
+    turnId,
+    files: inputs.items.map((p) =>
+      "path" in p
+        ? {
+            project: true,
+            name: referenceLabel(p),
+            digest: p.sha256,
+            version: p.version,
+          }
+        : { project: false, name: p.name, digest: p.sha256 },
+    ),
+  };
+}
+
+// Preserve labels and version checks for review, never device bytes or reusable uploads.
+export function reviewInputs(inputs: TurnInputs): TurnInputs {
+  return {
+    ...inputs,
+    items: inputs.items.map((p) =>
+      "path" in p
+        ? p
+        : {
+            name: p.name,
+            mediaType: p.mediaType,
+            size: p.size,
+            sha256: p.sha256,
+            key: crypto.randomUUID(),
+            upload: null,
+          },
+    ),
+  };
+}
 
 function empty(): Saved {
   return {
@@ -62,7 +100,7 @@ function empty(): Saved {
 }
 
 function message(value: unknown) {
-  check(typeof value === "string" && value.length <= 8192);
+  check(typeof value === "string" && value.length <= 1048576);
   return value;
 }
 
@@ -182,6 +220,33 @@ function restore(raw: string, scope: string, room: Snapshot): Saved {
     check(typeof offset === "number" && Number.isFinite(offset));
     check(typeof top === "number" && Number.isFinite(top) && top >= 0);
     saved.reading = { item, seq, offset, top, through: sequence(through) };
+  }
+  const elapsed = record(data.saved).elapsed;
+  if (previous === scope && elapsed !== undefined) {
+    try {
+      const timing = record(elapsed);
+      saved.elapsed = {
+        turnId: text(timing.turnId),
+        seconds: sequence(timing.seconds),
+      };
+    } catch {
+      // Optional timing is independent of the user's draft.
+    }
+  }
+  const history = record(data.saved).records;
+  if (previous === scope && Array.isArray(history)) {
+    try {
+      saved.records = history.slice(-8).map((value) => {
+        const row = record(value);
+        return {
+          turnId: text(row.turnId),
+          inputs: reviewInputs(restoreInputs(row.inputs)),
+          length: sequence(row.length),
+        };
+      });
+    } catch {
+      // An invalid receipt must not prevent draft recovery.
+    }
   }
   return previous === scope
     ? saved
@@ -317,6 +382,13 @@ export class Drafts {
 
   // The switcher needs only a marker. Never load inactive conversation
   // text from storage before a fresh authorized snapshot for that binding.
+  preview(sid: string) {
+    return this.entries
+      .get(sid)
+      ?.data.composition.draft.trim()
+      .slice(0, 80)
+      .replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ");
+  }
   hasDraft(sid: string) {
     const entry = this.entries.get(sid);
     return (
@@ -383,10 +455,10 @@ export class Drafts {
     const sent = body.submitted;
     if (!sent || sent.command !== command || sent.turnId) return;
     if (ack) {
-      // Pi can still cancel an accepted live command before consuming it.
+      // The agent can still cancel an accepted live command before consuming it.
       // Retain the original revision, target and request for read-only lookup.
       if (
-        (room.native?.provider === "pi" || room.native?.provider === "rpi") &&
+        room.native &&
         sent.delivery &&
         sent.delivery.type !== "queue.add" &&
         !ack.consumed
@@ -401,25 +473,20 @@ export class Drafts {
         entry.save({ composition: retire(body) });
         return;
       }
-      // Keep the most recent file labels in memory for the matching native
-      // timeline item. An acknowledgement by itself cannot prove delivery.
-      if (ack.turnId && sent.inputs?.items.length)
-        entry.receipt = {
-          turnId: ack.turnId,
-          files: sent.inputs.items.map((p) =>
-            "path" in p
-              ? { project: true, name: p.path, digest: p.version }
-              : { project: false, name: p.name, digest: p.sha256 },
-          ),
-        };
+      if (ack.turnId && sent.inputs && !sent.delivery && !sent.compact) {
+        const inputs = reviewInputs(sent.inputs);
+        const records = [
+          ...(entry.data.records ?? []).filter((r) => r.turnId !== ack.turnId),
+          { turnId: ack.turnId, inputs, length: sent.value.length },
+        ].slice(-8);
+        entry.data.records = records;
+        if (inputs.items.length) {
+          entry.receipt = receiptFor(ack.turnId, inputs);
+          entry.receipts.set(ack.turnId, entry.receipt);
+        }
+      }
       const submitted =
-        !sent.delivery &&
-        room.native &&
-        !(
-          sent.compact &&
-          ["codex", "claude", "pi", "rpi"].includes(room.native.provider)
-        ) &&
-        ack.turnId
+        !sent.delivery && room.native && !sent.compact && ack.turnId
           ? { ...sent, turnId: ack.turnId, revision: ack.revision }
           : null;
       // The native action carries no draft. Retire only its matching slash
@@ -485,6 +552,14 @@ export class Drafts {
       ...(scope &&
         previous?.scope === scope &&
         previous.receipt && { receipt: previous.receipt }),
+      receipts:
+        scope && previous?.scope === scope
+          ? previous.receipts
+          : new Map(
+              initial.records
+                ?.filter((r) => r.inputs.items.length)
+                .map((r) => [r.turnId, receiptFor(r.turnId, r.inputs)]),
+            ),
       data: initial,
       activate: () => {
         if (this.generation !== generation) return;
@@ -521,6 +596,8 @@ export class Drafts {
             !entry.data.permission &&
             !reading &&
             !entry.data.expanded?.length &&
+            !entry.data.records?.length &&
+            !entry.data.elapsed &&
             focus === "composer"
           )
             sessionStorage.removeItem(key);
@@ -555,6 +632,19 @@ type PanePosition = {
 };
 
 export type ReviewPosition = {
+  staged?: {
+    workspace: string;
+    head: string | null;
+    branch: string | null;
+    rows: import("./reviewedIndex").Row[];
+  };
+  pendingGit?: {
+    workspace: string;
+    key: string;
+    plan: Pick<import("./git").Plan, "action" | "revision">;
+    preview: import("./git").Preview;
+  };
+  patch?: { turn: string; path: string };
   tabs:
     Readonly<{ owner: string; files?: string; review?: string }> | undefined;
   anchors: { current: Record<"files" | "review", Anchor> };
@@ -564,6 +654,9 @@ export type ReviewPosition = {
 
 export function reviewPosition(previous?: ReviewPosition): ReviewPosition {
   return {
+    ...(previous?.staged && { staged: previous.staged }),
+    ...(previous?.pendingGit && { pendingGit: previous.pendingGit }),
+    ...(previous?.patch && { patch: previous.patch }),
     tabs: previous?.tabs,
     anchors: {
       current: {
@@ -581,9 +674,15 @@ export type SessionDraft = {
   // A deferred answer may follow the same pending question in this tab.
   // Keep it outside Saved so sessionStorage never receives the answer.
   answer?: { id: string; turnId: string; value: string };
+  receipts: Map<string, NonNullable<SessionDraft["receipt"]>>;
   receipt?: {
     turnId: string;
-    files: { project: boolean; name: string; digest: string }[];
+    files: {
+      project: boolean;
+      name: string;
+      digest: string;
+      version?: string;
+    }[];
   };
   scope: string | null;
   draftReset: number;

@@ -86,6 +86,8 @@ pub(crate) enum Page {
         next: Option<String>,
     },
     Text {
+        first_line: u64,
+        previous_offset: Option<u64>,
         size: u64,
         offset: u64,
         text: String,

@@ -8,7 +8,7 @@ use crate::application::login::{
 };
 use crate::domain::{
     authorization::{ProjectId, Role},
-    native::Profile,
+    native::{Profile, Provider},
     workspace::valid_path,
 };
 use crate::infrastructure::roots::Parent;
@@ -34,6 +34,24 @@ pub(super) async fn grant(
         manage: role.is_admin(),
     };
     match request {
+        Request::Agent(_) => {
+            // No project has been selected. Only an administrator or an
+            // existing executor may inspect service host readiness.
+            if !role.is_admin() {
+                use crate::application::login::projects::Scope;
+                let scopes: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT CASE WHEN p.owner_id=?1 THEN 'execute' ELSE m.scope END
+                     FROM projects p LEFT JOIN project_members m ON m.project_id=p.project_id AND m.user_id=?1
+                     WHERE p.removed=0 AND (p.owner_id=?1 OR m.user_id IS NOT NULL)",
+                ).bind(&actor.user).fetch_all(&mut *db).await?;
+                if !scopes
+                    .iter()
+                    .any(|s| Scope::decode(s).is_some_and(|s| s.can_execute(role)))
+                {
+                    return Err(Error::Forbidden);
+                }
+            }
+        }
         Request::Browse(path) => {
             if !role.is_admin() {
                 return Err(Error::Forbidden);
@@ -161,6 +179,10 @@ pub(super) async fn finish(
         return Err(Error::Conflict);
     }
     let mut catalog = Catalog {
+        provider: match observation.request {
+            Request::Agent(provider) | Request::Native(_, Intent::Inspect(provider, _)) => provider,
+            _ => Provider::Codex,
+        },
         agy_agents: observation.agy_agents,
         grok_host: observation.grok_host.filter(|_| {
             grant.manage
@@ -177,18 +199,7 @@ pub(super) async fn finish(
     };
     if let Request::Native(project, intent) = observation.request {
         let probe = catalog.probe.as_ref().ok_or(Failure::InvalidState)?;
-        if !matches!(
-            intent,
-            Intent::Inspect(
-                crate::domain::native::Provider::Acp
-                    | crate::domain::native::Provider::Pi
-                    | crate::domain::native::Provider::Agy
-                    | crate::domain::native::Provider::Grok
-                    | crate::domain::native::Provider::Rpi
-                    | crate::domain::native::Provider::Claude,
-                _
-            )
-        ) {
+        if catalog.provider.profile_slots() {
             catalog.profiles = profiles(db, project).await?;
         }
         match intent {

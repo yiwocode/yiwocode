@@ -285,6 +285,9 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
 
 fn view(item: Session) -> Value {
     let mut value = json!({"id":item.id.encode(),"workspaceId":item.workspace.encode(),"title":item.title,"revision":item.revision,"lastSeq":item.last_seq});
+    if let Some(updated) = item.updated_at {
+        value["updatedAt"] = json!(updated);
+    }
     if let Some(project) = item.project {
         value["projectId"] = json!(project.encode());
     }

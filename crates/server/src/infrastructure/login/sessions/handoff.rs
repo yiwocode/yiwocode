@@ -58,10 +58,9 @@ pub(in crate::infrastructure::login) async fn load(
     let source_model = row.try_get("model")?;
     let namespace: &str = row.try_get("namespace")?;
     let destination = if let Some(native) = &q.native {
-        if !matches!(
-            (namespace, q.target.as_str()),
-            ("rpi-native", "claude") | ("claude-native", "rpi")
-        ) {
+        let (source, expected) =
+            super::super::coding::binding(&inputs.target.profile).ok_or(Error::Unsupported)?;
+        if namespace != expected || !source.handoff_targets().contains(&q.target.as_str()) {
             return Err(Error::Unsupported);
         }
         Destination {

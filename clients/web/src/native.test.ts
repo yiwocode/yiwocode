@@ -1,3 +1,4 @@
+import { translator, languages } from "./i18n";
 import { checkAcpTarget } from "./sessions";
 import { describeCommand } from "./commandCopy";
 import { codexCommands, codexArgument, textOnlyCommand } from "./structured";
@@ -7,7 +8,7 @@ import {
   fetchUnavailable,
 } from "./commandHint";
 import { expect, test } from "vitest";
-import { available, parseNative } from "./native";
+import { available, parseNative, validProfile } from "./native";
 
 test("Claude text commands keep typed @ for correction", () => {
   for (const name of ["init", "skill", "code-review"]) {
@@ -19,7 +20,7 @@ test("Claude text commands keep typed @ for correction", () => {
 test("review guidance never suggests another call on a resumed or unknown binding", () => {
   for (const resumed of [undefined, true, false])
     for (const idle of [false, true]) {
-      const hint = reviewUnavailable(resumed, idle, (en) => en);
+      const hint = reviewUnavailable(resumed, idle, translator(languages[0]));
       expect(hint).toContain("/status");
       expect(hint.includes("Claude message")).toBe(resumed === false && idle);
     }
@@ -27,7 +28,7 @@ test("review guidance never suggests another call on a resumed or unknown bindin
 
 test("Claude unregistered fetch offers recovery only on a ready idle session", () => {
   const hint = (draft: string, idle = true, page?: string) =>
-    fetchUnavailable(draft, idle, page, (en) => en);
+    fetchUnavailable(draft, idle, page, translator(languages[0]));
   for (const draft of [
     "/fetch",
     " /fetch ",
@@ -67,6 +68,20 @@ const report = {
   models: [model],
   profiles: [profile],
 };
+
+test("restored launch profiles must still match the slot and revision", () => {
+  expect(validProfile(parseNative(report, workspaceId), profile)).toBe(true);
+  for (const profiles of [
+    [],
+    [{ ...profile, revision: 2 }],
+    [{ ...profile, effort: "low" }],
+    [{ ...profile, slot: 2 }],
+  ]) {
+    expect(
+      validProfile(parseNative({ ...report, profiles }, workspaceId), profile),
+    ).toBe(false);
+  }
+});
 
 test("only current host capabilities enable a saved profile", () => {
   const native = parseNative(report, workspaceId);
@@ -817,7 +832,7 @@ test("Config ties public fields to their reported sources without values", () =>
   const report = withLayers({ ...valid, notReturned });
   expect(report.listing).toMatchObject({ layers: { notReturned } });
   expect(
-    claudeRows(report, "model", (en) => en, "deniedmodels").map(
+    claudeRows(report, "model", translator(languages[0]), "deniedmodels").map(
       ([, row]) => row,
     ),
   ).toContain("SDK User · Not returned under this name · deniedModels");
@@ -828,7 +843,7 @@ test("Config ties public fields to their reported sources without values", () =>
     const rows = claudeRows(
       withLayers({ state: "unavailable" }),
       "model",
-      (en) => en,
+      translator(languages[0]),
       query,
     );
     expect(
@@ -881,9 +896,12 @@ test("Native command inspection explains scope without introducing actions", () 
     settings: [],
     listing,
   });
-  const rows = claudeRows(report, "model", (en) => en, "commands").map(
-    ([, row]) => row,
-  );
+  const rows = claudeRows(
+    report,
+    "model",
+    translator(languages[0]),
+    "commands",
+  ).map(([, row]) => row);
   expect(
     rows.some((row) => row.includes("insights") && row.includes("history")),
   ).toBe(true);
@@ -920,7 +938,7 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
     const rows = claudeRows(
       claudeSession({ ...sample, listing: { kind: "sdk", state } }),
       "model",
-      (en) => en,
+      translator(languages[0]),
       "sdk",
     ).map(([, row]) => row);
     expect(rows.join(" ")).not.toContain("Check settings and policy");
@@ -936,9 +954,12 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
     expect(check(value)).toEqual(value);
     expect(() => check({ ...value, tools: [] })).toThrow();
     const report = claudeSession({ ...sample, listing: value });
-    const rows = claudeRows(report, "model", (en) => en, "builtins").map(
-      ([, row]) => row,
-    );
+    const rows = claudeRows(
+      report,
+      "model",
+      translator(languages[0]),
+      "builtins",
+    ).map(([, row]) => row);
     expect(
       rows.some((row) => row.includes("Tool · Missing · PowerShell")),
     ).toBe(state === "verified");
@@ -956,7 +977,12 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
   }
   for (const listing of [{ kind: "mcp", tools: [] }, { kind: "mcpDisabled" }]) {
     const report = claudeSession({ ...sample, listing });
-    const shown = claudeRows(report, "model", (en) => en, "mcp__atlas__ping");
+    const shown = claudeRows(
+      report,
+      "model",
+      translator(languages[0]),
+      "mcp__atlas__ping",
+    );
     expect(shown[0]?.[0]).toBe(listing.kind);
     expect(shown.some(([, value]) => value.includes("operator"))).toBe(true);
   }
@@ -964,7 +990,12 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
     for (const state of ["unavailable", "disabled"]) {
       const report = claudeSession({ ...sample, listing: { kind, state } });
       for (const query of ["quick_reply_v1", "prewarm", kind, ""]) {
-        const shown = claudeRows(report, "model", (en) => en, query);
+        const shown = claudeRows(
+          report,
+          "model",
+          translator(languages[0]),
+          query,
+        );
         expect(shown[0]?.[0]).toBe(kind);
         expect(shown.filter(([k]) => k === kind)).toHaveLength(1);
       }
@@ -974,7 +1005,7 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
     ...sample,
     listing: { kind: "cli", state: "verified" },
   });
-  const shown = claudeRows(isolated, "model", (en) => en, "cli")
+  const shown = claudeRows(isolated, "model", translator(languages[0]), "cli")
     .filter(([k]) => k === "cli")
     .map(([, s]) => s);
   for (const action of [
@@ -999,7 +1030,7 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
     claudeRows(
       claudeSession({ ...sample, listing }),
       "model",
-      (en) => en,
+      translator(languages[0]),
       "sdk",
     )
       .map(([, row]) => row)
@@ -1060,7 +1091,9 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
     listing: { ...listing, help: "verified" },
   });
   const results = (query: string) =>
-    claudeRows(report, "model", (en) => en, query).map(([, label]) => label);
+    claudeRows(report, "model", translator(languages[0]), query).map(
+      ([, label]) => label,
+    );
   expect(results("AUTH STATUS")).toContain("claude auth status --help");
   expect(results("claude plugin list").join(" ")).toContain(
     "enrolled manifests",
@@ -1137,7 +1170,7 @@ test("history is limited to native aggregate records on a resumed binding", () =
       claudeSession({ ...session, builtinSkills }),
       undefined,
       false,
-      (en) => en,
+      translator(languages[0]),
       "/skill " + name + " task",
     );
   for (const name of ["update-config", "doctor", "loop", "run"]) {
@@ -1158,7 +1191,7 @@ test("history is limited to native aggregate records on a resumed binding", () =
       claudeSession(session),
       undefined,
       false,
-      (en, zh) => (locale === "en" ? en : zh),
+      translator(languages[locale === "en" ? 0 : 1]),
     );
   expect(titleHint("en")).toContain("Start with");
   expect(titleHint("zh")).toContain("首字符");
@@ -1222,7 +1255,7 @@ test("history is limited to native aggregate records on a resumed binding", () =
   const details = claudeRows(
     claudeSession({ ...session, listing }),
     "model",
-    (en) => en,
+    translator(languages[0]),
   ).filter(([key]) => key === "history");
   expect(details.map(([, text]) => text)).toEqual([
     "Active",
@@ -1304,22 +1337,22 @@ test("native history edits require an explicit writable observation", () => {
 import { historyTarget, reason, recheckInspection } from "./Capabilities";
 test("shows history recheck guidance without hiding an authorization failure", () => {
   for (const entry of ["records", "history"]) {
-    expect(reason("unavailable", (en) => en, "Claude Code", entry)).toContain(
-      "history",
-    );
-    expect(reason("denied", (en) => en, "Claude Code", entry)).toContain(
-      "Access denied",
-    );
+    expect(
+      reason("unavailable", translator(languages[0]), "Claude Code", entry),
+    ).toContain("history");
+    expect(
+      reason("denied", translator(languages[0]), "Claude Code", entry),
+    ).toContain("Access denied");
   }
   expect(
-    reason("unavailable", (en) => en, "Claude Code", "host"),
+    reason("unavailable", translator(languages[0]), "Claude Code", "host"),
   ).not.toContain("history");
 });
 
 test("Claude checks keep the selected operation regardless of the filter", () => {
-  expect(reason("unavailable", (en) => en, "Claude Code", "")).toContain(
-    "history",
-  );
+  expect(
+    reason("unavailable", translator(languages[0]), "Claude Code", ""),
+  ).toContain("history");
   for (const current of ["", ...inspections.map((item) => item.name)]) {
     expect(recheckInspection("Claude Code", current, true)).toBe(current);
     expect(historyTarget("Claude Code", current, "mcp", true)).toBeUndefined();
@@ -1414,7 +1447,7 @@ test("Codex completions describe the enabled native route", () => {
       describeCommand(
         route.name,
         "/",
-        (en) => en,
+        translator(languages[0]),
         (id) => id === route.feature,
       ),
     ).toBe(route.hint.en);
@@ -1448,10 +1481,12 @@ test("ACP preserves opaque model IDs with or without a provider", () => {
 });
 
 test("explains ACP recovery only after an authorized reply", () => {
-  expect(reason("unavailable", (en) => en, "ACP")).toContain(
+  expect(reason("unavailable", translator(languages[0]), "ACP")).toContain(
     "original history",
   );
-  expect(reason("denied", (en) => en, "ACP")).toContain("Access denied");
+  expect(reason("denied", translator(languages[0]), "ACP")).toContain(
+    "Access denied",
+  );
 });
 
 test("Tool suggestions distinguish Grok from Claude before completion", () => {
@@ -1459,7 +1494,7 @@ test("Tool suggestions distinguish Grok from Claude before completion", () => {
     describeCommand(
       "tools",
       "/too",
-      (en, cn) => (zh ? cn : en),
+      translator(languages[zh ? 1 : 0]),
       undefined,
       provider,
     );

@@ -203,9 +203,15 @@ pub(super) fn reply(page: Page) -> Reply {
                 .collect();
             json!({"items":items,"nextCursor":next.map(|n|BASE64URL_NOPAD.encode(n.as_bytes()))})
         }
-        Page::Text { size, offset, text } => {
+        Page::Text {
+            size,
+            offset,
+            text,
+            first_line,
+            previous_offset,
+        } => {
             let end = offset + text.len() as u64;
-            json!({"kind":"text","size":size,"offset":offset,"text":text,"nextOffset":(end<size).then_some(end)})
+            json!({"kind":"text","firstLine":first_line,"previousOffset":previous_offset,"size":size,"offset":offset,"text":text,"nextOffset":(end<size).then_some(end)})
         }
         Page::Binary { size } => json!({"kind":"binary","size":size}),
     };

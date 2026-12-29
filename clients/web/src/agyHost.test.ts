@@ -1,3 +1,4 @@
+import { translator, languages } from "./i18n";
 import { expect, test } from "vitest";
 import { agyHost, agyRows } from "./agyHost";
 test("AGY distinguishes zero from missing quota and filters host fields", () => {
@@ -10,7 +11,7 @@ test("AGY distinguishes zero from missing quota and filters host fields", () => 
     hasAgents: false,
     daemonActive: null,
   };
-  const rows = agyRows(agyHost(view), (en) => en).join(" ");
+  const rows = agyRows(agyHost(view), translator(languages[0])).join(" ");
   expect(rows).toContain("0%");
   expect(rows).toContain("First 100 entries · Listed");
   expect(rows).toContain("Unknown");

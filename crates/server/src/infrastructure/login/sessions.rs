@@ -452,6 +452,9 @@ impl Access<'_> {
                     );
                 }
                 if visible && session.shared_revision.is_none() {
+                    if id.is_none() {
+                        session.updated_at = Some(row.try_get("updated_at")?);
+                    }
                     session.activity = row.try_get("activity")?;
                 }
                 Ok(session)
@@ -471,6 +474,7 @@ impl Access<'_> {
         }
         query.push(")
             SELECT w.project_id,w.is_default,s.session_id,s.workspace_id,s.title,b.profile_id,b.profile_revision,
+             COALESCE((SELECT recorded_at FROM events e WHERE e.session_id=s.session_id AND e.seq=s.last_seq),s.created_at) AS updated_at,
              b.model,s.revision,s.last_seq,p.owner_id AS creator,m.scope,permitted.shared_revision,
              (SELECT state FROM turns t WHERE t.session_id=s.session_id
                 AND state NOT IN ('completed','interrupted','failed','closed')) AS activity,
@@ -508,6 +512,7 @@ pub(super) fn project_row(row: &SqliteRow, visible: bool) -> ProjectResult<Sessi
         title: row.try_get("title")?,
         revision: row.try_get("revision")?,
         last_seq: row.try_get("last_seq")?,
+        updated_at: None,
         activity: None,
         archived: row.try_get("archived")?,
         shared_revision: row.try_get("shared_revision")?,

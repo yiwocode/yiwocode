@@ -100,9 +100,9 @@ pub(super) fn archived_acp(state: &Snapshot) -> bool {
     state.state.as_str() == "archived" && acp(state) && transcript(state)
 }
 
-pub(super) fn transferable(state: &Snapshot) -> bool {
+fn transferable(state: &Snapshot, menu: &capabilities::Menu) -> bool {
     enabled(state)
-        && (rpi(state) || claude(state))
+        && menu.handoff(state).is_some()
         && state.active_turn.is_none()
         && state.handoff.is_none()
 }
@@ -312,9 +312,11 @@ impl Room {
         let state = self.snapshot();
         let turn = state.active_turn.as_ref();
         let has = |name| turn.is_some_and(|t| t.live_actions.iter().any(|a| a.as_str() == name));
+        let inputs = self.coding.capabilities.inputs();
         Flags {
             approval: review::request(state).is_some(),
-            transfer: transferable(state) && self.position.uncertain.is_none(),
+            transfer: transferable(state, &self.coding.capabilities)
+                && self.position.uncertain.is_none(),
             reconcile_transfer: state
                 .handoff
                 .as_ref()
@@ -324,51 +326,42 @@ impl Room {
             swap: self.saved_drafts() > 0,
             tools: has_tool_output(state),
             fork: self.can_branch(false),
-            pi_copy: self.can_copy_pi(),
+            pi_copy: self.can_copy_history(),
             clear: self.can_branch(true),
-            pi_skill: (pi(state) || rpi(state))
-                && turn.is_none()
+            pi_skill: turn.is_none()
                 && self.position.delivery.is_none()
                 && self.coding.capabilities.has("skills.invoke"),
-            pi_rename: (pi(state) || rpi(state))
-                && turn.is_none()
+            pi_rename: turn.is_none()
                 && self.position.delivery.is_none()
                 && self.coding.capabilities.has("session.name.set"),
-            pi_template: (pi(state) || rpi(state))
-                && turn.is_none()
+            pi_template: turn.is_none()
                 && self.position.delivery.is_none()
                 && self.coding.capabilities.has("prompt.template"),
-            pi_extension: pi(state)
-                && turn.is_none()
+            pi_extension: turn.is_none()
                 && self.position.delivery.is_none()
                 && self.position.uncertain.is_none()
                 && self.coding.capabilities.has("extension.list"),
-            pi_report: pi(state)
-                && turn.is_none()
+            pi_report: turn.is_none()
                 && self.position.delivery.is_none()
                 && self.position.uncertain.is_none()
                 && self
                     .coding
                     .capabilities
                     .has("session.summarizeForBugReport"),
-            pi_shell: (pi(state) || rpi(state))
-                && turn.is_none()
+            pi_shell: turn.is_none()
                 && self.position.delivery.is_none()
                 && self.position.uncertain.is_none()
                 && self.coding.capabilities.has("session.shellCommand"),
-            pi_export: (pi(state) || rpi(state))
-                && turn.is_none()
+            pi_export: turn.is_none()
                 && self.position.delivery.is_none()
                 && self.position.uncertain.is_none()
                 && self.coding.capabilities.has("session.export"),
-            pi_tree: (pi(state) || rpi(state)) && self.coding.capabilities.has("session.tree"),
-            pi_effort: (pi(state) || rpi(state))
+            pi_tree: self.coding.capabilities.has("session.tree"),
+            pi_effort: self.coding.capabilities.tuning(state)
+                && !self.coding.capabilities.catalog_models(state)
                 && turn.is_none()
                 && self.position.delivery.is_none()
-                && self.position.uncertain.is_none()
-                && (self.coding.capabilities.has("reasoning")
-                    || self.coding.capabilities.cycle().len() > 1
-                    || self.position.context.turn_model.is_some()),
+                && self.position.uncertain.is_none(),
             pi_idle: pi(state)
                 && turn.is_none()
                 && self.position.delivery.is_none()
@@ -376,13 +369,22 @@ impl Room {
             compact: self.coding.capabilities.has("session.compact.start")
                 && turn.is_none()
                 && self.position.delivery.is_none(),
-            subagent: (pi(state) || codex(state))
-                && self.coding.capabilities.has("agent.delegate")
+            subagent: self.coding.capabilities.has("agent.delegate")
                 && turn.is_none()
                 && self.position.delivery.is_none(),
-            project_only: project_only(state)
-                || (rpi(state) && !self.coding.capabilities.has("input.file")),
-            plain_native: grok(state) || agy(state) || acp(state),
+            project_only: inputs.map_or_else(
+                || {
+                    project_only(state)
+                        || (rpi(state) && !self.coding.capabilities.has("input.file"))
+                },
+                |(project, device)| {
+                    project && (!device || !self.coding.capabilities.has("input.file"))
+                },
+            ),
+            plain_native: inputs.map_or_else(
+                || grok(state) || agy(state) || acp(state),
+                |(project, device)| !project && !device,
+            ),
             queue: !state.queue.is_empty(),
             active: turn.is_some() && !frozen(state),
             platform: turn.is_some_and(|t| t.platform_queue),
@@ -511,9 +513,7 @@ impl Room {
                     if confirmed
                         && state.revision == *revision
                         && state.active_turn.is_none()
-                        && editor
-                            .capabilities
-                            .branch_available(*branch, pi(state) || rpi(state)) =>
+                        && editor.capabilities.branch_available(*branch) =>
                 {
                     return Command::Fork(*branch);
                 }
@@ -529,9 +529,7 @@ impl Room {
             }
             Focus::Menu => match key.code {
                 Key::Esc | Key::Tab | Key::F(2) => return Command::Back,
-                Key::Char('T')
-                    if (pi(state) || rpi(state)) && editor.capabilities.has("session.tree") =>
-                {
+                Key::Char('T') if editor.capabilities.has("session.tree") => {
                     editor.capabilities.inspect("tree");
                     return Command::Back;
                 }
@@ -545,7 +543,7 @@ impl Room {
                 }
                 Key::Char('y') => self.copy_preview(),
                 Key::Char('x')
-                    if (transferable(state)
+                    if (transferable(state, &editor.capabilities)
                         || state
                             .handoff
                             .as_ref()
@@ -566,9 +564,7 @@ impl Room {
                 Key::Char('r') => return Command::Refresh,
                 Key::Char(c @ ('m' | '@' | 'h' | 'f')) => return Command::Open(c),
                 Key::Char(c @ ('K' | 'P' | 'N' | 'X' | 'J' | 'G' | 'Z'))
-                    if (pi(state) || rpi(state))
-                        && state.active_turn.is_none()
-                        && self.position.delivery.is_none() =>
+                    if state.active_turn.is_none() && self.position.delivery.is_none() =>
                 {
                     let (feature, prefix) = if c == 'Z' {
                         ("extension.list", "/extension ")
@@ -603,8 +599,7 @@ impl Room {
                     return Command::Back;
                 }
                 Key::Char('g')
-                    if (pi(state) || codex(state))
-                        && editor.capabilities.has("agent.delegate")
+                    if editor.capabilities.has("agent.delegate")
                         && state.active_turn.is_none()
                         && self.position.delivery.is_none() =>
                 {
@@ -615,7 +610,7 @@ impl Room {
                     }
                     return Command::Back;
                 }
-                Key::Char('C') if self.can_copy_pi() => {
+                Key::Char('C') if self.can_copy_history() => {
                     return Command::PreviewFork(Branch {
                         clear: false,
                         position: None,
@@ -797,7 +792,13 @@ impl Room {
             Command::Stay | Command::Back | Command::Reviewed => return Ok(()),
             Command::Transfer => {
                 let room = crate::inputs::Room { wire, token, state };
-                match crate::tui::handoff::Panel::native(&room, prompts).await {
+                match crate::tui::handoff::Panel::native(
+                    &room,
+                    prompts,
+                    self.coding.capabilities.handoff(state),
+                )
+                .await
+                {
                     Ok(panel) => self.transfer = Some(panel),
                     Err(Error::Status(422)) => {
                         self.notice = tr(
@@ -928,7 +929,7 @@ impl Room {
         };
         let revision = state.revision;
         let child = matches!(action, Command::Send)
-            && (pi(state) || codex(state))
+            && self.coding.capabilities.has("agent.delegate")
             && self.draft.starts_with("/subagent ");
         if child && self.position.context.reasoning.is_some() {
             self.notice = tr(
@@ -946,31 +947,14 @@ impl Room {
             .into();
             return Ok(());
         }
-        let output = if matches!(action, Command::Send) && codex(state) {
-            codex_choice(&self.draft)
-        } else if matches!(action, Command::Send)
-            && (claude(state)
-                || (grok(state)
-                    && self.draft.trim_start().starts_with("/tools ")
-                    && self.coding.capabilities.has("tools.select"))
-                || (grok(state)
-                    && self.draft.trim_start().starts_with("/append ")
-                    && self.coding.capabilities.has("prompt.append"))
-                || ((agy(state) || grok(state))
-                    && ((self.draft.trim_start().starts_with("/json ")
-                        && self.coding.capabilities.has("output.structured"))
-                        || (self.draft.trim_start().starts_with("/mode ")
-                            && self.coding.capabilities.has("permission.mode"))))
-                || (pi(state) || rpi(state))
-                    && (self.draft.trim_start().starts_with("/rename ")
-                        || self.draft.trim_start().starts_with("/extension ")
-                        || self.draft.trim_start().starts_with("/bug-summary ")
-                        || self.draft.trim_start().starts_with("/bash ")
-                        || self.coding.capabilities.navigation(&self.draft).is_some()))
-        {
-            self.coding.capabilities.choice(&self.draft)
-        } else {
+        let menu = &self.coding.capabilities;
+        let output = if !matches!(action, Command::Send) {
             None
+        } else if menu.codex_syntax(state) {
+            codex_choice(&self.draft)
+        } else {
+            menu.choice(&self.draft)
+                .filter(|(choice, _)| menu.has(choice.feature()))
         };
         let submission = if let Some((choice, prompt)) = output {
             let payload = match &choice {
@@ -989,7 +973,6 @@ impl Room {
             }
         } else if let Some(resource) = self.coding.capabilities.resource(&self.draft)
             && matches!(action, Command::Send)
-            && (pi(state) || rpi(state))
         {
             let payload = serde_json::json!({"content":[{"type":"text","text":self.draft}],"overrides":{"resource":resource}});
             match lookup.command(revision, Intent::Composed(&payload)) {

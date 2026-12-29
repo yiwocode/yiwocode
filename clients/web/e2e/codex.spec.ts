@@ -1,3 +1,4 @@
+import { report } from "./capabilities";
 import { expect, test } from "@playwright/test";
 import { preview } from "vite";
 
@@ -47,6 +48,7 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
     actor: { actorId: "1".repeat(32), clientKind: "web" },
     execution: binding,
   };
+  let verified = false;
   const events: object[] = [],
     messages: object[] = [],
     commands: { type: string; payload: object }[] = [];
@@ -94,9 +96,27 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
       const list = (items: object[]) =>
         route.fulfill({ json: { items, nextCursor: null } });
       if (path === "auth/browser") return route.fulfill({ json: identity });
+      if (path.endsWith("/capabilities")) {
+        const offer = report(binding, session.id, revision, state || "idle");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        verified = true;
+        return route.fulfill({ json: offer });
+      }
       if (path === "projects") return list([project]);
       if (path.endsWith("/workspaces"))
         return list([{ id: project.workspaceId, execute: true }]);
+      if (path.endsWith("/git/status") && approvalId === "only-deny")
+        return route.fulfill({ status: 503 });
+      if (path.endsWith("/git/status"))
+        return route.fulfill({
+          json: {
+            branch: approvalId === "first-approval" ? "topic" : "main",
+            head: "f".repeat(40),
+            staged: [],
+            changes: [],
+            revision: 1,
+          },
+        });
       if (path.endsWith("/native")) {
         if (req.method() === "PUT") selected.push(body);
         return route.fulfill({
@@ -193,6 +213,7 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
       if (path.includes("/commands/") && receipt)
         return route.fulfill({ json: receipt });
       if (path.endsWith("/commands")) {
+        if (!commands.length) expect(verified).toBe(true);
         commands.push(body);
         if (body.expectedRevision !== revision)
           return route.fulfill({ status: 409 });
@@ -297,6 +318,7 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
       approvalId,
       options: ["allow", "deny"],
     });
+    await expect(page.locator(".decision")).toContainText("topic · ffffffffff");
     await button("Allow once").click();
     await expect(button("Allow once")).toHaveCount(0);
     expect(commands.at(-1)).toMatchObject({
@@ -315,6 +337,10 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
     });
     await expect(button("Deny")).toBeEnabled();
     await expect(page.locator(".decision")).toContainText("Run tests");
+    await expect(page.locator(".decision")).toContainText(
+      "Unable to verify branch and HEAD",
+    );
+    await expect(page.locator(".decision")).not.toContainText("topic ·");
     await expect(button("Allow once")).toHaveCount(0);
     await button("Deny").click();
     await expect

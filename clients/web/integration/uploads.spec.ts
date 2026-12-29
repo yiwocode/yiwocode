@@ -17,6 +17,7 @@ test("recover one lost upload, verify shared visibility after dispatch refusal a
     await page.getByText("Sharing and permissions", { exact: true }).click();
     await page.getByPlaceholder("Member ID").fill("first");
     await button(page, "Share read-only").click();
+    await button(page, "Confirm sharing").click();
     await expect(button(page, "Revoke")).toBeVisible();
     await access(reader, "admin", origin);
     await reader.locator(".thread .entry").first().click();
@@ -96,6 +97,7 @@ test("recover one lost upload, verify shared visibility after dispatch refusal a
     expect(lookups).toBe(2);
     expect(await read(reader)).toBe(sample);
     await button(page, "Revoke").click();
+    await button(page, "Confirm revocation").click();
     await expect(button(page, "Revoke")).toHaveCount(0);
     expect(await read(reader)).toBe(404);
     expect(await read(page)).toBe(sample);

@@ -1,3 +1,4 @@
+import { fetchReport } from "./Capabilities";
 import { Failure, id, record, request, text, type Identity } from "./api";
 
 type Data = Record<string, unknown>;
@@ -36,6 +37,7 @@ function workspace(data: Data) {
   }
   return {
     id: id(data.id),
+    root: data.root === undefined ? undefined : safeText(data.root),
     branch: managed ? safeText(data.branch) : null,
     expectedOid: managed ? text(data.expectedOid) : null,
     busy: data.busy === true,
@@ -87,6 +89,9 @@ function card(data: Data) {
     workspaceId: id(data.workspaceId),
     ...(data.projectId === undefined ? {} : { projectId: id(data.projectId) }),
     title: text(data.title),
+    ...(data.updatedAt !== undefined && {
+      updatedAt: sequence(data.updatedAt),
+    }),
     lastSeq: sequence(data.lastSeq),
     activity:
       data.state === "archived"
@@ -262,33 +267,45 @@ export async function destinations(
     (data) => ({ id: id(data.id), workspace: id(data.workspaceId) }),
     signal,
   );
-  if (room.native && (room.profile === "rpi" || room.profile === "claude")) {
+  if (room.native) {
+    const report = await fetchReport(user, room, "", signal);
+    const targets = report.composer?.handoffTargets ?? [];
     const targetId =
       session.projectId ??
       projects.find((p) => p.workspace === session.workspaceId)?.id;
     check(targetId);
-    const provider = room.profile === "rpi" ? "claude" : "rpi";
-    const info = await discover(
-      user,
-      {
-        id: targetId,
-        name: "",
-        workspaceId: session.workspaceId,
-        managed: !!session.projectId,
-      },
-      signal,
-      provider,
-    );
-    if (info.status !== "ready") return [];
-    return info.models.map((model) => ({
-      id: provider,
-      name: agentNames[provider],
-      revision: model.serviceRevision ?? 1,
-      model: model.id,
-      effort: model.defaultEffort,
-      edit: null,
-      remedy: null,
-    }));
+    return (
+      await Promise.all(
+        targets.map(async (provider) => {
+          const info = await discover(
+            user,
+            {
+              id: targetId,
+              name: "",
+              workspaceId: session.workspaceId,
+              managed: !!session.projectId,
+            },
+            signal,
+            provider,
+          );
+          if (
+            info.status !== "ready" ||
+            info.host !== room.native?.host ||
+            info.root !== room.native.root
+          )
+            return [];
+          return info.models.map((model) => ({
+            id: provider,
+            name: agentNames[provider],
+            revision: model.serviceRevision ?? 1,
+            model: model.id,
+            effort: model.defaultEffort,
+            edit: null,
+            remedy: null,
+          }));
+        }),
+      )
+    ).flat();
   }
   const match = projects.filter((p) => p.workspace === session.workspaceId);
   const target = match[0];
@@ -332,11 +349,8 @@ export function turnModel(value: unknown): string | undefined {
   const exec = record(group);
   if (exec.turnModel === undefined) return;
   const model = text(exec.turnModel);
-  if (exec.provider === "codex") check(nativeModel(model));
-  else {
-    check(exec.provider === "pi" || exec.provider === "rpi");
-    checkProviderModel(model);
-  }
+  // Attribution describes a historical turn, independent of the current adapter.
+  check(nativeModel(model));
   return model;
 }
 function message(data: Data, open: boolean) {
@@ -682,15 +696,7 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
       : null,
     archived: data.state === "archived",
     native,
-    controls: controls(
-      data,
-      active,
-      text(binding.bindingId),
-      native?.provider === "codex" ||
-        native?.provider === "claude" ||
-        native?.provider === "pi" ||
-        native?.provider === "rpi",
-    ),
+    controls: controls(data, active, text(binding.bindingId), !!native),
     shared: data.shared === true,
     epoch: text(data.epoch),
     draftReset: data.draftReset === undefined ? 0 : sequence(data.draftReset),

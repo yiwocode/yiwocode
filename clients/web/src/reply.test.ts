@@ -1,3 +1,4 @@
+import { translator, languages } from "./i18n";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
@@ -38,8 +39,8 @@ function render(events: Timeline["activity"], latest = turn) {
     createElement(ReplyChanges, {
       activity: events,
       latest,
-      href: "#",
-      t: (en: string) => en,
+      locate: () => undefined,
+      t: translator(languages[0]),
     }),
   );
 }

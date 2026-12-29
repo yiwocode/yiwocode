@@ -39,15 +39,24 @@ select {
 .box {
   position: relative;
 }
-.box .suggestions {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 100%;
-  z-index: 3;
-  background: var(--bg);
-  max-height: 34dvh;
+.conversation,
+.log {
+  overflow-anchor: none;
+}
+.answer blockquote {
+  border-inline-start: 3px solid var(--edge);
+  color: var(--muted);
+  margin-inline: 0;
+  padding-inline-start: 12px;
+}
+.trace .terminal {
+  max-height: 44dvh;
   overflow: auto;
+  user-select: text;
+}
+.user details,
+.answer details {
+  overflow-wrap: anywhere;
 }
 .decision pre,
 .terminal {
@@ -73,4 +82,91 @@ select {
   .menu:has(.optGrid) .optGrid {
     min-height: min(358px, 48dvh);
   }
+}
+
+.loc.match {
+  background: color-mix(in srgb, var(--orange) 20%, transparent);
+}
+.blank {
+  position: relative;
+}
+.targetInfo select {
+  max-width: 100%;
+}
+.targetInfo {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline: 12px;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.agentHub,
+.projectProfiles {
+  padding: 16px 0;
+}
+.agentHub h4 {
+  margin: 18px 0 10px;
+}
+.agentHub .option small {
+  display: block;
+}
+.agentHub .option {
+  width: 100%;
+  text-align: start;
+}
+.agentGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+  gap: 8px;
+  margin-block: 12px;
+}
+.agentGrid button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+}
+.projectProfiles {
+  border-top: 1px solid var(--line);
+}
+.projectProfiles summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.readingCard {
+  padding: 10px 14px;
+  overflow-wrap: anywhere;
+}
+.readingCard > .row {
+  padding: 4px 0;
+  flex-wrap: wrap;
+}
+
+.shareMember {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border-block-start: 1px solid var(--line);
+  padding-block: 12px 6px;
+  margin-block-start: 12px;
+}
+.shareMember bdi {
+  grid-column: 1 / -1;
+}
+.shareTarget bdi,
+.shareMember bdi {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.treeTarget .option {
+  min-width: 0;
+  flex: 1;
+}
+.treeReview {
+  overflow-wrap: anywhere;
 }

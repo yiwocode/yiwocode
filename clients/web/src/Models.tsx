@@ -1,3 +1,5 @@
+import { useStudio } from "./Studio";
+import { msg, type Copy } from "./i18n";
 import {
   useImperativeHandle,
   useEffect,
@@ -14,7 +16,6 @@ import {
   type Profile,
 } from "./native";
 import type { Identity } from "./api";
-import type { Copy } from "./Access";
 import { reason } from "./Capabilities";
 import { Glyph, Icon, providers, spacer, down } from "./Symbols";
 import {
@@ -38,31 +39,38 @@ export function profileOf(
   return {
     slot: 0,
     name: agentNames[native.provider],
-    revision:
-      native.provider === "codex"
-        ? 0
-        : (model.serviceRevision ?? native.revision),
-    serviceRevision:
-      native.provider === "codex" ? model.serviceRevision : undefined,
+    revision: native.profileSlots
+      ? 0
+      : (model.serviceRevision ?? native.revision),
+    serviceRevision: native.profileSlots ? model.serviceRevision : undefined,
     model: model.id,
     effort:
       effort && model.efforts.includes(effort) ? effort : model.defaultEffort,
   };
 }
 export function level(effort: string, t: Copy) {
-  const labels: Record<string, [string, string]> = {
-    minimal: ["Minimal", "最低"],
-    low: ["Low", "低"],
-    medium: ["Medium", "中"],
-    high: ["High", "高"],
-    xhigh: ["Extra high", "极高"],
-    max: ["Maximum", "最大"],
-    default: ["Default", "默认"],
-    off: ["Off", "关闭"],
-    none: ["None", "无"],
-  };
-  const pair = labels[effort];
-  return pair ? t(...pair) : effort;
+  switch (effort) {
+    case "minimal":
+      return msg(t, "effort.minimal");
+    case "low":
+      return msg(t, "effort.low");
+    case "medium":
+      return msg(t, "effort.medium");
+    case "high":
+      return msg(t, "effort.high");
+    case "xhigh":
+      return msg(t, "effort.xhigh");
+    case "max":
+      return msg(t, "effort.max");
+    case "default":
+      return msg(t, "effort.default");
+    case "off":
+      return msg(t, "effort.off");
+    case "none":
+      return msg(t, "effort.none");
+    default:
+      return effort;
+  }
 }
 export function ThinkingChoices() {
   const look = useLook(),
@@ -85,7 +93,7 @@ export function ThinkingChoices() {
         next?.click();
         next?.focus();
       }}
-      aria-label={t("Thinking display", "思考显示方式")}
+      aria-label={msg(t, "models.thinkingDisplay")}
     >
       {(["compact", "fixed", "status"] as const).map((mode, i) => (
         <button
@@ -99,9 +107,9 @@ export function ThinkingChoices() {
         >
           {
             [
-              t("Compact", "精简"),
-              t("Full", "完整"),
-              t("Status only", "只显示状态"),
+              msg(t, "actions.compact"),
+              msg(t, "actions.full"),
+              msg(t, "models.statusOnly"),
             ][i]
           }
         </button>
@@ -118,6 +126,8 @@ export type ModelProps = {
   effort: string;
   select: (choice: ModelChoice) => void;
   existing?: boolean;
+  thinkingSignal?: "text" | "status" | "none" | undefined;
+  allowed?: (id: string, level: string, agent: Provider) => boolean;
   selectedProfile?: Profile | undefined;
   restore?: HTMLElement | null;
 };
@@ -168,8 +178,10 @@ export function ModelButtons(props: ModelProps) {
           " · " +
           model +
           " · " +
-          t("Switch model", "切换模型") +
-          " Ctrl Shift M"
+          msg(t, "models.switchModel") +
+          (/Mac|iPhone|iPad/.test(navigator.platform)
+            ? " ⌘ Shift M"
+            : " Ctrl Shift M")
         }
         onClick={(e) => show({ anchor: e.currentTarget, effortOnly: false })}
       >
@@ -181,14 +193,14 @@ export function ModelButtons(props: ModelProps) {
             (provider === "agy" && props.selectedProfile.revision))
             ? props.selectedProfile.name + " · "
             : null}
-          {model || t("Choose model", "选择模型")}
+          {model || msg(t, "models.chooseModel")}
         </span>
         {down}
       </button>
       <button
         type="button"
         className="mute"
-        data-hint={t("Thinking level", "思考强度")}
+        data-hint={msg(t, "models.thinkingLevel")}
         onClick={(e) => show({ anchor: e.currentTarget, effortOnly: true })}
       >
         <Icon name="gauge" c="minor" />
@@ -215,6 +227,8 @@ export function Models({
   effort,
   select,
   existing,
+  allowed,
+  thinkingSignal,
   selectedProfile,
   restore,
   anchor,
@@ -222,6 +236,7 @@ export function Models({
   close,
 }: ModelProps & { anchor: Anchor; effortOnly: boolean; close: () => void }) {
   const t = useText();
+  const { configure } = useStudio();
   const [tab, group] = useState(provider),
     [role, setRole] = useState(
       provider === "agy" ? (selectedProfile?.revision ?? 0) : 0,
@@ -262,10 +277,23 @@ export function Models({
   const active = items[index] ?? items[0],
     native = catalog[tab],
     current = native?.models.find((m) => m.id === model);
-  const options = active?.m.efforts ?? [],
-    value = options.includes(pending)
+  function levelsFor(item: typeof active) {
+    return (
+      item?.m.efforts.filter(
+        (level) => !allowed || allowed(item.m.id, level, item.native.provider),
+      ) ?? []
+    );
+  }
+  function levelFor(item: typeof active) {
+    const levels = levelsFor(item);
+    return levels.includes(pending)
       ? pending
-      : (active?.m.defaultEffort ?? "");
+      : item && levels.includes(item.m.defaultEffort)
+        ? item.m.defaultEffort
+        : (levels[0] ?? "");
+  }
+  const options = levelsFor(active),
+    value = levelFor(active);
   useEffect(() => {
     if (!all && native)
       move(
@@ -279,7 +307,7 @@ export function Models({
     list.current?.querySelector(".hi")?.scrollIntoView({ block: "nearest" });
   }, [index]);
   function accept(item: typeof active, level: string) {
-    if (item) {
+    if (item && levelsFor(item).includes(level)) {
       const normal = profileOf(item.native, item.m, level);
       if (!existing && item.native.provider === "agy" && role) {
         const found = item.native.agyAgents.find((a) => a.revision === role);
@@ -315,6 +343,7 @@ export function Models({
         ]!,
       );
       search("");
+      q.focus();
       move(0);
     } else if (levels.current?.contains(el) && key && options.length) {
       const next =
@@ -360,12 +389,12 @@ export function Models({
       {native === undefined ? (
         <i className="spin" />
       ) : native?.status === "ready" ? (
-        t("No matching models", "没有匹配的模型")
+        msg(t, "models.noMatchingModels")
       ) : (
         reason(native?.status ?? "unavailable", t, agentNames[tab])
       )}
       <button className="small" onClick={() => refresh((n) => n + 1)}>
-        {t("Recheck", "重新检查")}
+        {msg(t, "actions.recheck")}
       </button>
     </div>
   );
@@ -373,8 +402,8 @@ export function Models({
     <Popup
       title={
         effortOnly
-          ? t("Thinking level", "思考强度")
-          : t("Model and effort", "模型与思考强度")
+          ? msg(t, "models.thinkingLevel")
+          : msg(t, "models.modelAndEffort")
       }
       kind="menu"
       width={effortOnly ? 245 : 488}
@@ -385,9 +414,9 @@ export function Models({
     >
       {effortOnly ? (
         <>
-          <Section>{t("Thinking level", "思考强度")}</Section>
+          <Section>{msg(t, "models.thinkingLevel")}</Section>
           {current && native
-            ? current.efforts.map((l) => (
+            ? levelsFor({ native, m: current }).map((l) => (
                 <Option
                   key={l}
                   label={level(l, t)}
@@ -396,6 +425,14 @@ export function Models({
                 />
               ))
             : unavailable}
+          {current &&
+            native &&
+            levelsFor({ native, m: current }).length <
+              current.efforts.length && (
+              <p className="small mute">
+                {msg(t, "pane.modelNotAvailableForThisSessionStart")}
+              </p>
+            )}
         </>
       ) : (
         <>
@@ -404,23 +441,32 @@ export function Models({
             <input
               id="modelSearch"
               autoComplete="off"
-              aria-label={t("Search models or agents", "搜索模型或 Agent")}
-              placeholder={t("Search models or agents", "搜索模型或 Agent")}
+              aria-label={msg(t, "models.searchModelsOrAgents")}
+              placeholder={msg(t, "models.searchModelsOrAgents")}
               value={q}
               onChange={(e) => {
                 search(e.target.value);
                 move(0);
               }}
             />
+            <button
+              className="small accent"
+              onClick={() => {
+                close();
+                configure("agents");
+              }}
+            >
+              {msg(t, "agents.setup")}
+            </button>
             <Tool
               icon="x"
-              label={t("Close model picker", "关闭模型选择")}
+              label={msg(t, "models.closeModelPicker")}
               onClick={close}
             />
           </div>
           <div className="optGrid">
             <div>
-              <Section>Agent</Section>
+              <Section>{msg(t, "models.agent")}</Section>
               {providers.map((name) => (
                 <button
                   key={name}
@@ -428,6 +474,7 @@ export function Models({
                   aria-pressed={!all && tab === name}
                   onClick={() => {
                     group(name);
+                    document.getElementById("modelSearch")?.focus();
                     search("");
                     move(0);
                   }}
@@ -440,29 +487,30 @@ export function Models({
             <div>
               <div ref={list} id="modelList">
                 <Section>
-                  {all ? t("Search results", "搜索结果") : t("Model", "模型")}
+                  {all
+                    ? msg(t, "models.searchResults")
+                    : msg(t, "models.model")}
                 </Section>
                 {!all && tab === "grok" && native?.grokHost && (
                   <details className="small banner">
-                    <summary>
-                      {t("Grok host configuration", "Grok 主机配置")}
-                    </summary>
+                    <summary>{msg(t, "models.grokHostConfiguration")}</summary>
                     <p>
                       {native.grokHost.projectTrusted
-                        ? t("Trusted project", "项目已受信任")
-                        : t("Untrusted project", "项目尚未受信任")}
+                        ? msg(t, "models.trustedProject")
+                        : msg(t, "models.untrustedProject")}
                     </p>
                     <p>
-                      {t("Instructions", "指令")} {native.grokHost.instructions}{" "}
-                      · Agent {native.grokHost.agents} · {t("Plugins", "插件")}{" "}
+                      {msg(t, "models.instructions")}{" "}
+                      {native.grokHost.instructions} · Agent{" "}
+                      {native.grokHost.agents} · {msg(t, "models.plugins")}{" "}
                       {native.grokHost.plugins} · MCP {native.grokHost.mcp} ·{" "}
-                      {t("Skills", "技能")} {native.grokHost.skills} ·{" "}
-                      {t("Hooks", "钩子")} {native.grokHost.hooks}
+                      {msg(t, "models.skills")} {native.grokHost.skills} ·{" "}
+                      {msg(t, "models.hooks")} {native.grokHost.hooks}
                     </p>
                     <p>
-                      {t(
-                        "These are configuration counts. Check grok inspect on the host for active tools.",
-                        "以上是配置项数量。请在主机上通过 grok inspect 核对实际启用的工具。",
+                      {msg(
+                        t,
+                        "models.theseAreConfigurationCountsCheckGrokInspect",
                       )}
                     </p>
                   </details>
@@ -472,9 +520,17 @@ export function Models({
                       <Option
                         key={item.native.provider + item.m.id}
                         label={item.m.id}
-                        detail={all ? agentNames[item.native.provider] : null}
+                        disabled={!levelsFor(item).length}
+                        onHover={() => move(i)}
+                        detail={
+                          !levelsFor(item).length
+                            ? msg(t, "models.startASeparateSession")
+                            : all
+                              ? agentNames[item.native.provider]
+                              : null
+                        }
                         active={item === active}
-                        onClick={() => accept(items[i], value)}
+                        onClick={() => accept(item, levelFor(item))}
                         tail={tick(
                           item.native.provider === provider &&
                             item.m.id === model,
@@ -487,28 +543,25 @@ export function Models({
                 <>
                   {native.agyRoleCheckFailed && (
                     <p role="status">
-                      {t(
-                        "Recheck AGY roles on the host.",
-                        "请在主机核对 AGY 角色。",
-                      )}
+                      {msg(t, "models.recheckAGYRolesOnTheHost")}
                     </p>
                   )}
                   {(native.agyAgents.length > 0 || !!role) && (
                     <label className="row small">
-                      {t("AGY agent", "AGY 角色")}
+                      {msg(t, "models.agyAgent")}
                       <select
                         value={role}
                         onChange={(e) => setRole(Number(e.target.value))}
                       >
                         <option value={0}>
-                          {t("Default agent", "默认角色")}
+                          {msg(t, "models.defaultAgent")}
                         </option>
                         {role !== 0 &&
                           !native.agyAgents.some(
                             (a) => a.revision === role,
                           ) && (
                             <option disabled value={role}>
-                              {t("Agent unavailable", "原角色不可用")}
+                              {msg(t, "models.agentUnavailable")}
                             </option>
                           )}
                         {native.agyAgents.map((a) => (
@@ -544,12 +597,12 @@ export function Models({
                   </button>
                 ))}
               {rule}
-              <Section>{t("Thinking level", "思考强度")}</Section>
+              <Section>{msg(t, "models.thinkingLevel")}</Section>
               <div
                 ref={levels}
                 className="segments intensity"
                 role="group"
-                aria-label={t("Thinking level", "思考强度")}
+                aria-label={msg(t, "models.thinkingLevel")}
               >
                 {options.map((l) => (
                   <button
@@ -561,32 +614,34 @@ export function Models({
                   </button>
                 ))}
               </div>
-              <Section>
-                {t("Thinking display · This device", "思考显示 · 此设备")}
-              </Section>
+              <Section>{msg(t, "models.thinkingDisplayThisDevice")}</Section>
               <ThinkingChoices />
               <div className="modelCaption" id="modelHelp">
                 {active &&
                   agentNames[active.native.provider] +
                     " · " +
-                    active.native.host}
+                    (active.native.provider === provider && thinkingSignal
+                      ? thinkingSignal === "text"
+                        ? msg(t, "models.thoughtText")
+                        : thinkingSignal === "status"
+                          ? msg(t, "models.thoughtStatus")
+                          : msg(t, "models.thoughtNone")
+                      : msg(t, "models.thinkingSignalsDependOnTheLiveSession"))}
               </div>
             </div>
           </div>
           <div className="currentModel row">
             <div id="modelSelection" className="row grow" aria-live="polite">
               {!active
-                ? t("No matching models", "没有匹配的模型")
-                : existing && active.native.provider !== provider
-                  ? t(
-                      "Preview handoff before switching",
-                      "选择模型后先预览交接内容",
-                    )
-                  : t("Click a model to apply · ", "点选模型生效 · ") +
-                    level(value, t)}
+                ? msg(t, "models.noMatchingModels")
+                : !options.length
+                  ? msg(t, "models.startASeparateSession")
+                  : existing && active.native.provider !== provider
+                    ? msg(t, "models.previewHandoffBeforeSwitching")
+                    : msg(t, "models.clickAModelToApply") + level(value, t)}
               {spacer}
             </div>
-            <span className="small">↵ {t("Select", "选择")}</span>
+            <span className="small">↵ {msg(t, "models.select")}</span>
           </div>
         </>
       )}

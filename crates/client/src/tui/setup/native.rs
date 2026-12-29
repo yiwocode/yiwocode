@@ -1670,13 +1670,10 @@ pub(in crate::tui) async fn capabilities(
 pub(in crate::tui) async fn transfer_target(
     room: &crate::inputs::Room<'_>,
     prompts: &mut super::Prompts,
+    profile: &str,
 ) -> Result<(String, String, String, u64), Error> {
     let b = &room.state.binding;
-    let (agent, profile) = match b.profile_id.as_str() {
-        "rpi" => (Agent::Claude, "claude"),
-        "claude" => (Agent::Rpi, "rpi"),
-        _ => return Err(Error::Conflict),
-    };
+    let agent = Agent::for_profile(profile).ok_or(Error::Conflict)?;
     let session = room
         .wire
         .session_summary(room.token, room.state.session_id.as_str())

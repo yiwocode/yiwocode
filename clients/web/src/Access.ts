@@ -1,7 +1,6 @@
+import { msg, type Copy } from "./i18n";
 import { useRef, useState, type FormEvent } from "react";
 import { record, request, text, type Login } from "./api";
-
-export type Copy = (en: string, zh: string) => string;
 
 function factor(raw: string) {
   return /^\d{6}$/.test(raw) ? { code: raw } : { recoveryCode: raw };
@@ -13,10 +12,30 @@ type AccessProps = {
   run: (op: () => Promise<boolean>) => void;
   busy: boolean;
 };
+export function authenticator(raw: unknown) {
+  const uri = new URL(text(raw));
+  const secret = text(uri.searchParams.get("secret"));
+  if (
+    uri.protocol !== "otpauth:" ||
+    uri.host !== "totp" ||
+    uri.username ||
+    uri.password ||
+    uri.hash ||
+    !/^\/[^/]+$/.test(uri.pathname) ||
+    !/^[A-Z2-7]{6,128}$/.test(secret) ||
+    uri.searchParams.getAll("secret").length !== 1 ||
+    [...uri.searchParams.keys()].some(
+      (k) => !["secret", "issuer", "algorithm", "digits", "period"].includes(k),
+    )
+  )
+    throw new Error("Invalid enrollment");
+  return { secret, uri: uri.href };
+}
 export function useAccess({ session, t, run, busy }: AccessProps) {
   const [enrollment, setEnrollment] = useState<{
     challengeId: string;
     secret: string;
+    uri: string;
   }>();
   const [codes, setCodes] = useState<string[]>([]);
   const guest = session.state === "guest";
@@ -24,14 +43,14 @@ export function useAccess({ session, t, run, busy }: AccessProps) {
   const password =
     session.state === "restricted" && session.next === "password";
   const title = guest
-    ? t("Sign in", "登录")
+    ? msg(t, "access.signIn")
     : challenge
-      ? t("Verify your sign-in", "验证登录")
+      ? msg(t, "access.verifyYourSignIn")
       : password
-        ? t("Change password", "修改密码")
+        ? msg(t, "access.changePassword")
         : codes.length
-          ? t("Save your recovery codes", "保存恢复码")
-          : t("Set up two-factor authentication", "设置双因素验证");
+          ? msg(t, "access.saveYourRecoveryCodes")
+          : msg(t, "access.setUpTwoFactorAuthentication");
   const composing = useRef(false);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -94,11 +113,8 @@ export function useAccess({ session, t, run, busy }: AccessProps) {
           const data = await request("auth/mfa/enroll", session, {
             recentAuth,
           });
-          const uri = new URL(text(data.provisioningUri));
-          if (uri.protocol !== "otpauth:")
-            throw new Error("Invalid enrollment");
           setEnrollment({
-            secret: text(uri.searchParams.get("secret")),
+            ...authenticator(data.provisioningUri),
             challengeId: text(data.challengeId),
           });
           return false;

@@ -69,6 +69,22 @@ pub(super) fn reply(result: native::Reply) -> Reply {
     Reply::new(body.to_string())
 }
 
+pub(super) fn composer(provider: crate::domain::native::Provider) -> Value {
+    json!({
+        "project": provider.project_input(),
+        "device": provider.device_input(),
+        "catalogModels": provider.catalog_models(),
+        "profileSlots": provider.profile_slots(),
+        "optionalReads": provider.optional_reads(),
+        "plan": provider.plan_input(),
+        "bang": provider.bang_input(),
+        "syntax": provider.command_syntax(),
+        "forkBeforeUser": provider.fork_before_user(),
+        "handoffTargets": provider.handoff_targets(),
+        "handoffEffort": provider.handoff_effort(),
+    })
+}
+
 pub(super) fn capabilities(report: crate::application::login::capabilities::Report) -> Reply {
     use crate::domain::native::Status;
     let s = report.scope;
@@ -85,7 +101,7 @@ pub(super) fn capabilities(report: crate::application::login::capabilities::Repo
         "sessionId":s.session.encode(),"bindingId":s.binding,"profileId":s.profile,"profileRevision":s.profile_revision,
         "model":s.model,"effort":s.effort,"revision":s.revision,"generation":s.generation,
         "status":status,"version":report.version,"state":s.state,"literal":report.literal,
-        "capabilityCatalog":report.catalog
+        "composer":composer(s.provider), "capabilityCatalog":report.catalog
     });
     if let Some(role) = report.agy_role {
         body["agyRole"] = json!(role);

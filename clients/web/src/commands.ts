@@ -1,6 +1,5 @@
 import {
   validLocal,
-  piLocal,
   type LocalPart,
   validChoice,
   grokTool,
@@ -100,12 +99,8 @@ export function available(state: Snapshot, choice: Delivery) {
   }
 }
 
-export function plainMessage(value: string, literal = true, provider?: string) {
-  if (
-    (provider === "grok" || provider === "acp") &&
-    value.trimStart().startsWith("!")
-  )
-    return false;
+export function plainMessage(value: string, literal = true, bang = true) {
+  if (!bang && value.trimStart().startsWith("!")) return false;
   const route = resolveSlash(value, []);
   return (
     !!value.trim() &&
@@ -172,99 +167,51 @@ export function validateCommand(state: Snapshot, action: Action) {
   }
   if (state.native) {
     check(!state.shared && !state.archived && fitsCommand(state, action));
-    if (state.native.provider !== "codex")
-      check(
-        ((state.native.provider === "claude" ||
-          state.native.provider === "pi" ||
-          state.native.provider === "rpi" ||
-          state.native.provider === "grok") &&
-          action.type === "turn.start" &&
-          !state.active &&
-          !action.payload.overrides &&
-          action.payload.content.length === 1 &&
-          action.payload.content[0]?.type === "native_command" &&
-          (action.payload.content[0].name === "compact" ||
-            (state.native.provider !== "grok" &&
-              (state.native.provider === "claude"
-                ? !piLocal(action.payload.content[0].name) ||
-                  piLocal(action.payload.content[0].name)?.action === "rename"
-                : state.native.provider === "rpi"
-                  ? ["rename", "bash"].includes(action.payload.content[0].name)
-                  : !!piLocal(action.payload.content[0].name)) &&
-              validLocal(action.payload.content[0])))) ||
-          ((state.native.provider === "pi" ||
-            state.native.provider === "rpi") &&
-            (action.type === "turn.steer" ||
-              action.type === "turn.follow_up")) ||
-          ((state.native.provider === "claude" ||
-            state.native.provider === "pi" ||
-            state.native.provider === "rpi") &&
-            (action.type === "input.respond" ||
-              (action.type === "turn.start" &&
-                (!action.payload.overrides ||
-                  ((state.native.provider === "pi" ||
-                    state.native.provider === "rpi") &&
-                    "reasoning" in action.payload.overrides &&
-                    ("modelForTurn" in action.payload.overrides
-                      ? Object.keys(action.payload.overrides).length === 2 &&
-                        action.payload.overrides.modelForTurn.split("/")[0] ===
-                          state.native.model.split("/")[0]
-                      : Object.keys(action.payload.overrides).length === 1) &&
-                    /^[a-zA-Z0-9-]{1,32}$/.test(
-                      action.payload.overrides.reasoning ?? "",
-                    )) ||
-                  (state.native.provider === "claude" &&
-                    "reasoning" in action.payload.overrides &&
-                    Object.keys(action.payload.overrides).length === 1 &&
-                    [
-                      "default",
-                      "low",
-                      "medium",
-                      "high",
-                      "xhigh",
-                      "max",
-                    ].includes(action.payload.overrides.reasoning ?? ""))) &&
-                action.payload.content[0]?.type === "text" &&
-                action.payload.content
-                  .slice(1)
-                  .every(
-                    (part) =>
-                      part.type === "line_reference" ||
-                      ((state.native?.provider === "pi" ||
-                        state.native?.provider === "rpi") &&
-                        (part.type === "file" || part.type === "image")) ||
-                      part.type === "file_reference",
-                  )))) ||
-          (["claude", "pi", "rpi"].includes(state.native.provider) &&
-            action.type === "approval.respond") ||
-          action.type.startsWith("queue.") ||
-          action.type === "turn.interrupt" ||
-          (action.type === "turn.start" &&
-            (!action.payload.overrides ||
-              (state.native.provider === "grok" &&
-                grokTool(action.payload.overrides)) ||
-              ((state.native.provider === "claude" ||
-                (state.native.provider === "grok" &&
-                  "appendPreset" in action.payload.overrides) ||
-                ((state.native.provider === "agy" ||
-                  state.native.provider === "grok") &&
-                  ("outputFields" in action.payload.overrides ||
-                    "permissionMode" in action.payload.overrides))) &&
-                validChoice(action.payload.overrides)) ||
-              ((state.native.provider === "pi" ||
-                state.native.provider === "rpi") &&
-                "resource" in action.payload.overrides &&
-                action.payload.content[0]?.type === "text" &&
-                matchesResource(
-                  action.payload.overrides.resource,
-                  action.payload.content[0].text,
-                )) ||
-              (state.native.provider === "pi" &&
-                "subagent" in action.payload.overrides &&
-                action.payload.overrides.subagent === true)) &&
-            action.payload.content.length === 1 &&
-            action.payload.content[0]?.type === "text"),
-      );
+    // The server resolves transport support. Validate the wire shape and
+    // current request identity here, including for new adapters.
+    if (action.type === "turn.start") {
+      const { content, overrides } = action.payload;
+      const [first, ...rest] = content;
+      check(!state.active && first);
+      if (first.type === "native_command") {
+        check(
+          !overrides &&
+            !rest.length &&
+            (first.name === "compact" || validLocal(first)),
+        );
+      } else {
+        check(
+          first.type === "text" &&
+            first.text.trim() &&
+            rest.every(
+              (p) =>
+                ["line_reference", "file_reference"].includes(p.type) ||
+                ("attachmentId" in p && /^[0-9a-f]{32}$/.test(p.attachmentId)),
+            ),
+        );
+        if (overrides) {
+          if ("reasoning" in overrides || "modelForTurn" in overrides) {
+            check(
+              Object.keys(overrides).every((k) =>
+                ["reasoning", "modelForTurn"].includes(k),
+              ) &&
+                (!("reasoning" in overrides) ||
+                  /^[a-zA-Z0-9-]{1,32}$/.test(overrides.reasoning ?? "")) &&
+                (!("modelForTurn" in overrides) || !!overrides.modelForTurn),
+            );
+          } else {
+            check(
+              !rest.length &&
+                (grokTool(overrides) ||
+                  validChoice(overrides) ||
+                  ("resource" in overrides &&
+                    matchesResource(overrides.resource, first.text)) ||
+                  ("subagent" in overrides && overrides.subagent === true)),
+            );
+          }
+        }
+      }
+    }
     if (
       action.type === "queue.add" ||
       action.type === "turn.steer" ||
@@ -400,7 +347,7 @@ export async function readReceipt(
   check(receipt.operation === target.type);
   const ack = accepted(record(receipt.ack), id, target);
   if (
-    (state.native?.provider === "pi" || state.native?.provider === "rpi") &&
+    (receipt.attempt !== undefined || receipt.state !== undefined) &&
     (target.type === "turn.steer" || target.type === "turn.follow_up")
   ) {
     if (receipt.attempt !== undefined) {

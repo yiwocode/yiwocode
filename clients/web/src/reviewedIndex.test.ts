@@ -1,5 +1,10 @@
 import { expect, test } from "vitest";
-import { matchesReport, changesSince, sameCheckout } from "./reviewedIndex";
+import {
+  editable,
+  matchesReport,
+  changesSince,
+  sameCheckout,
+} from "./reviewedIndex";
 const patch =
   "diff --git a/a b/a\nindex " +
   "a".repeat(40) +
@@ -48,6 +53,23 @@ test("zero-context reports still require the entire edit at the exact lines", ()
   expect(matchesReport(reported, current)).toBe(true);
   expect(matchesReport(patch, current)).toBe(false);
   expect(matchesReport(reported, current + "@@ -4 +4 @@\n-a\n+b\n")).toBe(
+    false,
+  );
+});
+
+test("whole-file writes preserve external and partially staged paths including renames", () => {
+  const working = { ...file, scope: "worktree" as const };
+  const status = { files: [working], staged: [file] };
+  expect(editable(status, working, [])).toBe(false);
+  expect(editable(status, file, [file])).toBe(false);
+  expect(editable({ ...status, files: [] }, file, [])).toBe(false);
+  expect(editable({ ...status, files: [] }, file, [file])).toBe(true);
+  expect(
+    editable({ ...status, files: [] }, file, [
+      { ...file, digest: "f".repeat(64) },
+    ]),
+  ).toBe(false);
+  expect(editable(status, { ...working, path: "b", original: "a" }, [])).toBe(
     false,
   );
 });

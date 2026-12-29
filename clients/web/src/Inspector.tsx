@@ -1,12 +1,16 @@
+import { ThinkingChoices } from "./Models";
+import { msg, type Copy } from "./i18n";
+import { errorHint } from "./locale";
+import { executionLog, copyText, printable } from "./Reading";
 import * as reviewed from "./reviewedIndex";
 import { RunDetails } from "./MenuCommands";
 import type { Availability } from "./Capabilities";
 import type { Anchor } from "./LineReview";
 import { reviewPosition } from "./drafts";
 import { useReviewTabs, reviewRoute, reviewHref } from "./reviewRoute";
-import { useLayoutEffect, useEffect, useState, useRef } from "react";
+import { useLayoutEffect, useEffect, useState, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { useStudio } from "./Studio";
+import { useStudio, activityLabel } from "./Studio";
 import { Tool, Option, Popup, Section, toast, useText, tick, rule } from "./UI";
 import { Icon, more, down, spacer } from "./Symbols";
 import {
@@ -15,14 +19,15 @@ import {
   type Query,
   type Review,
 } from "./workspace";
-import { type Target } from "./native";
+import { agentNames, type Target } from "./native";
 import { type Conversation } from "./useConversation";
 import { ProfileHandoff } from "./Actions";
 import { composition } from "./display";
-import { Usage } from "./DisplayPanel";
+import { Usage, Metrics } from "./DisplayPanel";
 import { transcript } from "./messages";
 import {
   lines,
+  lineAt,
   patchStats,
   reviewSource,
   patchLines,
@@ -40,6 +45,13 @@ import {
   type Histories,
 } from "./history";
 import * as git from "./git";
+import { workspaces } from "./sessions";
+import {
+  WorktreeRows,
+  canManage,
+  directory,
+  workspaceStatus,
+} from "./Worktrees";
 import { Failure } from "./api";
 
 type Props = {
@@ -55,6 +67,9 @@ type CodeProps = {
   path: string;
   patch?: string;
   text?: string;
+  firstLine?: number | undefined;
+  offset?: number;
+  match?: string | undefined;
   selected: Picked | undefined;
   pick: (p?: Picked) => void;
   sid: string;
@@ -84,51 +99,96 @@ function highlight(line: string) {
       ),
     );
 }
-function Code({ anchor, path, patch, text, selected, pick, sid }: CodeProps) {
+function Code({
+  anchor,
+  path,
+  patch,
+  text: pageText,
+  firstLine,
+  offset = 0,
+  match,
+  selected,
+  pick,
+  sid,
+}: CodeProps) {
   const { user, t } = useStudio();
   const container = useRef<HTMLDivElement>(null);
   const [file, load] = useState<Source>(),
     [cap, limit] = useState(400);
+  const [failed, fail] = useState(false);
   useEffect(() => {
     if (!sid) return;
     const ctl = new AbortController();
     reviewSource(user, sid, path, ctl.signal)
       .then((f) => {
         if (!ctl.signal.aborted) {
+          if (pageText !== undefined) {
+            const bytes = new TextEncoder().encode(f.content);
+            if (
+              new TextDecoder().decode(
+                bytes.slice(
+                  offset,
+                  offset + new TextEncoder().encode(pageText).length,
+                ),
+              ) !== pageText
+            )
+              throw new Failure(409);
+          }
           if (
             anchor &&
-            f.content === text &&
             anchor.version === f.ref.version &&
             anchor.path === path
           ) {
             if (anchor.start && anchor.end)
               pick({ path, start: anchor.start, end: anchor.end, ref: f.ref });
-            limit(anchor.limit ?? 400);
+            limit((old) => Math.max(old, anchor.limit ?? 400));
           }
           load(f);
         }
       })
       .catch(() => {
-        if (!ctl.signal.aborted && anchor) {
+        if (!ctl.signal.aborted) fail(true);
+        if (!ctl.signal.aborted && anchor?.path === path) {
           delete anchor.version;
           delete anchor.reading;
         }
       });
     return () => ctl.abort();
-  }, [sid, user, path, patch, text, anchor]);
+  }, [sid, user, path, patch, pageText, anchor, offset]);
   const source = file?.ref.path === path ? file : undefined;
+  const text = patch === undefined ? (source?.content ?? pageText) : undefined;
+  const target = useMemo(
+    () =>
+      source && offset <= source.ref.size && (offset || match)
+        ? lineAt(source.content, offset)
+        : match && firstLine
+          ? firstLine
+          : 0,
+    [source, offset, match, firstLine],
+  );
+  useLayoutEffect(() => {
+    if (target)
+      container.current
+        ?.querySelector(".match")
+        ?.scrollIntoView({ block: "center" });
+  }, [target, source, match]);
   useLayoutEffect(() => {
     const code = container.current,
       pane = code?.closest<HTMLElement>(".inside");
-    if (!anchor || !source || !pane || !code) return;
+    if (!anchor || !source || !pane || !code || (patch && anchor.path !== path))
+      return;
     const version = source.ref.version;
     const saved = anchor.reading;
-    if (text !== source.content) {
+    if (!patch && text !== source.content) {
       delete anchor.version;
       delete anchor.reading;
       return;
     }
-    if (saved?.path === path && saved.version === version) {
+    if (
+      saved?.hash === location.hash &&
+      saved?.path === path &&
+      saved.version === version
+    ) {
       pane.scrollTop = saved.top;
       code.scrollLeft = saved.x;
     }
@@ -149,9 +209,17 @@ function Code({ anchor, path, patch, text, selected, pick, sid }: CodeProps) {
       pane.removeEventListener("scroll", save);
       code.removeEventListener("scroll", save);
     };
-  }, [anchor, source, text, path]);
+    // Selection can change before the browser dispatches its scroll event.
+    // Restore only when the verified document is opened.
+  }, [anchor, source, text, path, patch]);
   useLayoutEffect(() => {
-    if (!anchor || !source || source.content !== text) return;
+    if (
+      !anchor ||
+      !source ||
+      (!patch && source.content !== text) ||
+      (patch && selected?.path !== path)
+    )
+      return;
     anchor.path = path;
     anchor.version = source.ref.version;
     anchor.limit = cap;
@@ -167,17 +235,32 @@ function Code({ anchor, path, patch, text, selected, pick, sid }: CodeProps) {
       delete anchor.end;
     }
   }, [anchor, source, text, path, selected, cap]);
-  const rows: Line[] =
-    patch !== undefined
-      ? patchLines(patch, source)
-      : lines(text ?? "").map((raw, i) => ({
-          raw: " " + raw,
-          number: i + 1,
-          kind: "context",
-        }));
-  let n = 1;
+  const skip = !patch && source ? Math.max(0, target - 20) : 0;
+  const rows: Line[] = useMemo(
+    () =>
+      patch !== undefined
+        ? patchLines(patch, source)
+        : lines(text ?? "")
+            .slice(skip, skip + cap + 1)
+            .map((raw, i) => ({
+              raw: " " + raw,
+              number: skip + i + 1,
+              kind: "context",
+            })),
+    [patch, source, text, skip, cap],
+  );
+  if (offset && !source && !firstLine)
+    return failed || !sid ? (
+      <pre className="terminal">{pageText}</pre>
+    ) : (
+      <i className="spin" />
+    );
+  let n = source ? skip + 1 : (firstLine ?? 1);
   return (
     <div className="code" ref={container}>
+      {failed && !patch && (
+        <p className="info">{msg(t, "pane.checkAtSource")}</p>
+      )}
       <div className="source">
         {rows.slice(0, cap).map((row, i) => {
           if (row.hunk) {
@@ -208,12 +291,13 @@ function Code({ anchor, path, patch, text, selected, pick, sid }: CodeProps) {
               className={
                 "loc " +
                 (op === "+" ? "plus" : op === "-" ? "minus" : "") +
-                (chosen ? " chosen" : "")
+                (chosen ? " chosen" : "") +
+                (pos === target ? " match" : "")
               }
               aria-label={
-                t("Select line ", "选择第 ") +
+                msg(t, "inspector.selectLine") +
                 pos +
-                t("", " 行") +
+                msg(t, "inspector.label") +
                 " · " +
                 row.raw.slice(1)
               }
@@ -223,12 +307,7 @@ function Code({ anchor, path, patch, text, selected, pick, sid }: CodeProps) {
                   !row.number ||
                   (!patch && text !== source.content)
                 ) {
-                  toast(
-                    t(
-                      "Open the matching current file in a writable session to cite lines.",
-                      "请在可写会话中打开对应的当前文件再引用行。",
-                    ),
-                  );
+                  toast(msg(t, "inspector.openTheMatchingCurrentFileInA"));
                   return;
                 }
                 const from =
@@ -251,13 +330,25 @@ function Code({ anchor, path, patch, text, selected, pick, sid }: CodeProps) {
             >
               <span className="ln">{pos}</span>
               <span className={op === "+" ? "green" : "red"}>{op}</span>
-              <span>{highlight(row.raw.slice(1))}</span>
+              <span>
+                {pos === target && match && row.raw.includes(match)
+                  ? row.raw
+                      .slice(1)
+                      .split(match)
+                      .map((part, i) => (
+                        <span key={i}>
+                          {i > 0 && <mark>{match}</mark>}
+                          {highlight(part)}
+                        </span>
+                      ))
+                  : highlight(row.raw.slice(1))}
+              </span>
             </button>
           );
         })}
         {rows.length > cap && (
           <button onClick={() => limit(cap + 400)}>
-            {t("More lines", "更多行")}
+            {msg(t, "inspector.moreLines")}
           </button>
         )}
       </div>
@@ -302,6 +393,7 @@ export function Inspector(props: Props) {
     <ReviewPanel
       {...props}
       tabs={tabs}
+      position={c?.saved.review ?? local}
       key={
         d.panel === "files"
           ? tabs.owner + d.panel + c?.connected
@@ -318,7 +410,11 @@ function ReviewPanel({
   live,
   restricted,
   tabs: destinations,
-}: Props & { tabs: ReturnType<typeof useReviewTabs> }) {
+  position,
+}: Props & {
+  tabs: ReturnType<typeof useReviewTabs>;
+  position: ReturnType<typeof reviewPosition>;
+}) {
   const d = useStudio(),
     { t, panel, inspect, sid, user } = d;
   // Keep a reader available for a concurrent client. Opening a large diff
@@ -341,7 +437,11 @@ function ReviewPanel({
   const direct = reviewRoute(location.hash);
   const route =
       direct ??
-      (panel === "files" ? reviewRoute(destinations.files) : undefined),
+      (panel === "files"
+        ? reviewRoute(destinations.files)
+        : panel === "diff"
+          ? reviewRoute(destinations.review)
+          : undefined),
     link = route?.sid === sid ? route.query : undefined;
   const [query, go] = useState<Query>(
       link && link.kind !== "diff" ? link : { kind: "tree", path: "" },
@@ -351,7 +451,7 @@ function ReviewPanel({
     ? { project: project.id, workspace: project.workspaceId, user }
     : undefined;
   const scope = sid ? { sid } : current;
-  const label = t("Close panel", "关闭面板");
+  const label = msg(t, "inspector.closePanel");
   const key = JSON.stringify([panel, revision, query, c?.state.active?.turnId]);
   const data = useLoad(async (signal) => {
     if (!current || !scope || !["diff", "files", "trees"].includes(panel ?? ""))
@@ -359,16 +459,17 @@ function ReviewPanel({
     if ((await resolveWorkspace(user, scope, signal)) !== current.workspace)
       throw new Failure(409);
     const [status, page] = await Promise.all([
-      git.treeStatus(current, signal).catch(() => undefined),
+      git.treeStatus(current, signal).catch((error: unknown) => {
+        if (panel !== "files") throw error;
+        return undefined;
+      }),
       panel === "files"
         ? reviewPage(user, current.workspace, scope, query, signal)
         : undefined,
     ]);
-    if (panel !== "files" && !status) throw new Failure(403);
     return { status: status ? { ...status, list: [] } : undefined, page };
   }, key);
   const status = data?.value?.status;
-  const position = c?.saved.review;
   useLayoutEffect(() => {
     if (panel !== "files" || !data || !sid || !c?.connected) return;
     if (data.error || !data.value?.page) {
@@ -410,10 +511,9 @@ function ReviewPanel({
     sid: c?.readOnly ? "" : sid,
     pick,
     selected,
-    anchor:
-      panel === "files" && c?.connected
-        ? position?.anchors.current.files
-        : undefined,
+    anchor: c?.connected
+      ? position?.anchors.current[panel === "files" ? "files" : "review"]
+      : undefined,
   };
   const files = status ? [...status.staged, ...status.files] : [];
   const focusDiff = link?.kind === "diff" ? link : undefined;
@@ -426,26 +526,39 @@ function ReviewPanel({
     panel === "sharing" || panel === "history" || panel === "trees";
   const title =
     panel === "sharing"
-      ? t("Sharing and permissions", "分享与权限")
+      ? msg(t, "inspector.sharingAndPermissions")
       : panel === "history"
-        ? t("Native history", "原生历史")
-        : t("Branches and worktrees", "分支与工作树");
+        ? msg(t, "inspector.nativeHistory")
+        : msg(t, "inspector.branchesAndWorktrees");
   const tabs = [
-    ["diff", t("Changes", "变更")],
-    ["files", t("Files", "文件")],
-    ["output", t("Output", "输出")],
-    ["context", t("Run", "运行")],
+    ["diff", msg(t, "inspector.changes")],
+    ["files", msg(t, "inspector.files")],
+    ["output", msg(t, "displaypanel.output")],
+    ["context", msg(t, "inspector.run")],
   ] as const;
-  const tools = c
-    ? transcript(c.state.messages, c.state.activity).flatMap((row) =>
-        "tool" in row ? [row.tool] : [],
-      )
-    : [];
+  const tools =
+    panel === "output" && c
+      ? transcript(c.state.messages, c.state.activity).flatMap((row) =>
+          "tool" in row ? [row.tool] : [],
+        )
+      : [];
+  const output =
+    panel !== "output"
+      ? ""
+      : tools.length
+        ? executionLog(tools, t)
+        : c?.state.messages
+            .map((m) => (m.role === "user" ? "› " : "") + printable(m.text))
+            .join("\n\n");
   const [plan, setPlan] = useState<git.Plan>(),
     [commit, write] = useState<string>();
   function preview(next?: git.Plan) {
+    if (next && position?.pendingGit) {
+      toast(msg(t, "inspector.checkReceipt"));
+      return;
+    }
     if (next && (restricted || c?.readOnly)) {
-      toast(t("This view is read only.", "当前视图只读。"));
+      toast(msg(t, "inspector.thisViewIsReadOnly"));
       return;
     }
     setPlan(next);
@@ -465,7 +578,100 @@ function ReviewPanel({
       reviewed.changesSince(basis.staged, status.staged).length)
   );
 
+  function settled(view: git.Preview) {
+    if (!current) return;
+    const { plan } = view;
+    if (
+      position &&
+      owned &&
+      (plan.action === "unstage" || plan.action === "stage")
+    ) {
+      owned.rows = owned.rows.filter((row) => !plan.paths.includes(row.path));
+    }
+    if (position && plan.action === "stage") {
+      const workspace = current.workspace;
+      const signal = new AbortController().signal;
+      const previous = position.staged;
+      const unchanged = previous?.rows;
+      void (async () => {
+        const after = await git.treeStatus(current, signal);
+        if (!reviewed.sameCheckout(view, after)) return;
+        const rows: reviewed.Row[] = [];
+        for (const row of after.staged) {
+          if (!plan.paths.includes(row.path)) {
+            if (
+              previous &&
+              previous.workspace === workspace &&
+              reviewed.sameCheckout(previous, after) &&
+              previous.rows.some((old) => reviewed.sameRow(old, row))
+            )
+              rows.push(row);
+            continue;
+          }
+          const patch = view.patches.find((p) => p.path === row.path)?.patch;
+          if (!patch || !reviewed.editable(after, row, [row])) continue;
+          const diff = await reviewPage(
+            user,
+            workspace,
+            scope ?? current,
+            {
+              kind: "diff",
+              revision: after.revision,
+              scope: "staged",
+              path: row.path,
+            },
+            signal,
+          );
+          if (diff.kind === "diff" && diff.patch === patch) rows.push(row);
+        }
+        if (
+          position.staged !== previous ||
+          previous?.rows !== unchanged ||
+          position.pendingGit
+        )
+          return;
+        position.staged = {
+          workspace,
+          head: after.head,
+          branch: after.branch,
+          rows,
+        };
+        refresh();
+      })().catch(() =>
+        toast(msg(t, "inspector.couldNotVerifyTheActionReviewCurrent")),
+      );
+    }
+    if (plan.action === "commit") {
+      if (position) delete position.staged;
+      message.current = "";
+      reviewIndex(undefined);
+    }
+  }
+  const owned = position?.staged;
+  const canStage = (row: reviewed.Row) =>
+    !!status &&
+    !restricted &&
+    !c?.readOnly &&
+    !position?.pendingGit &&
+    reviewed.editable(
+      status,
+      row,
+      owned &&
+        owned.workspace === current?.workspace &&
+        reviewed.sameCheckout(owned, status)
+        ? owned.rows
+        : [],
+    );
+  const bulk = focusDiff
+    ? focused
+      ? [focused]
+      : []
+    : status?.files.length
+      ? status.files
+      : (status?.staged ?? []);
   function stage(items: git.Status["files"]) {
+    if (!items.every(canStage))
+      return toast(msg(t, "inspector.checkPartialOrExternallyStagedFiles"));
     if (status && items.length)
       preview({
         revision: status.revision,
@@ -474,14 +680,22 @@ function ReviewPanel({
       });
   }
   const [turn, setTurn] = useState(!!(route?.turn || route?.latest));
+  useLayoutEffect(() => {
+    setTurn(!!(route?.turn || route?.latest));
+  }, [route?.turn, route?.latest]);
+  useLayoutEffect(() => {
+    if (panel === "diff" && c?.connected && status && direct?.mode === "review")
+      destinations.remember(true, location.hash);
+  }, [panel, c?.connected, status, turn, direct?.turn, direct?.latest]);
+  const inside = useRef<HTMLDivElement>(null);
   const changes = useLoad(
     async (signal) =>
-      turn && sid ? (await reports(user, sid, signal)).items : [],
+      turn && sid ? await reports(user, sid, signal) : undefined,
     String(turn) + key,
   );
   const report = route?.turn
-    ? changes?.value?.find((v) => v.turn === route.turn)
-    : changes?.value?.at(-1);
+    ? changes?.value?.items.find((v) => v.turn === route.turn)
+    : changes?.value?.items.at(-1);
   useEffect(() => {
     if (turn && report && route?.latest && route.sid === sid) {
       history.replaceState(
@@ -491,6 +705,66 @@ function ReviewPanel({
       );
     }
   }, [sid, turn, report, route?.latest]);
+  useLayoutEffect(() => {
+    const node = inside.current;
+    if (!node || !position || panel !== "diff" || !status || !c?.connected)
+      return;
+    const destination = position.patch;
+    if (destination && destination.turn === report?.turn) {
+      const patch = Array.from(
+        node.querySelectorAll<HTMLElement>("[data-patch]"),
+      ).find((p) => p.dataset.patch === destination.path);
+      if (patch) {
+        patch.scrollIntoView({ block: "start" });
+        delete position.patch;
+      }
+    }
+  });
+  useLayoutEffect(() => {
+    const node = inside.current;
+    if (
+      !node ||
+      !position ||
+      !c?.connected ||
+      panel !== "diff" ||
+      !status ||
+      (turn && !report)
+    )
+      return;
+    const hash = JSON.stringify([location.hash, status.revision, report?.turn]);
+    const memory = position.review;
+    const top = memory.hash === hash ? memory.top : 0;
+    let restoring = top > 0 && !position.patch;
+    const restore = () => {
+      if (!restoring) return;
+      node.scrollTop = top;
+      if (node.scrollTop >= top - 1) restoring = false;
+    };
+    const remember = () => {
+      if (!restoring) {
+        memory.hash = hash;
+        memory.top = node.scrollTop;
+      }
+    };
+    const interrupt = () => {
+      restoring = false;
+      remember();
+    };
+    const observer = new MutationObserver(restore);
+    if (restoring) observer.observe(node, { childList: true, subtree: true });
+    restore();
+    node.addEventListener("scroll", remember);
+    node.addEventListener("wheel", interrupt);
+    node.addEventListener("pointerdown", interrupt);
+    node.addEventListener("keydown", interrupt);
+    return () => {
+      observer.disconnect();
+      node.removeEventListener("scroll", remember);
+      node.removeEventListener("wheel", interrupt);
+      node.removeEventListener("pointerdown", interrupt);
+      node.removeEventListener("keydown", interrupt);
+    };
+  }, [panel, position, status, c?.connected, turn, report?.turn]);
   const turnStage = useLoad(
     async (signal) => {
       if (
@@ -545,10 +819,10 @@ function ReviewPanel({
           { added: 0, removed: 0 },
         )
       : undefined;
-  const warn = (msg: string) => (
+  const warn = (warning: string) => (
     <div className="banner">
-      {msg}
-      <button onClick={refresh}>{t("Refresh", "刷新")}</button>
+      {warning}
+      <button onClick={refresh}>{msg(t, "inspector.refresh")}</button>
     </div>
   );
   return (
@@ -579,37 +853,48 @@ function ReviewPanel({
         <Tool
           icon="expand"
           c="wide"
-          label={t("Resize review", "调整审阅宽度")}
+          label={msg(t, "inspector.resizeReview")}
           onClick={() => expand(!expanded)}
         />
         <Tool icon="x" label={label} onClick={() => inspect(undefined)} />
       </header>
-      <div className="inside">
+      <div className="inside" ref={inside}>
         {panel === "output" ? (
           <>
             <div className="row">
               <Icon name="terminal" />
-              <b>{t("Execution log", "执行记录")}</b>
+              <b>{msg(t, "inspector.executionLog")}</b>
               {spacer}
               {c?.state.active && <i className="spin" />}
+              {activityLabel(c?.state.active?.state, t)}
+              {output && (
+                <Tool
+                  icon="copy"
+                  label={msg(t, "reading.copyOutput")}
+                  onClick={() => copyText(output, t)}
+                />
+              )}
             </div>
-            <pre className="terminal">
-              {tools
-                .map(
-                  (row) =>
-                    (row.start.detail || row.start.label) + "\n" + row.output,
-                )
-                .join("\n\n") || t("No runs yet", "还没有执行记录")}
+            <pre className="terminal" tabIndex={0}>
+              {output || msg(t, "inspector.noRunsYet")}
             </pre>
           </>
         ) : panel === "context" ? (
           <>
-            <h3>{t("Run details", "运行详情")}</h3>
-            <div className="card">
-              {project?.name} · {c?.state.profile} · {c?.state.native?.model}
-              <p>{c?.state.active?.state ?? t("Idle", "空闲")}</p>
+            <h3>{msg(t, "inspector.runDetails")}</h3>
+            <div className="card readingCard">
+              {[
+                project?.name,
+                c?.state.native
+                  ? agentNames[c.state.native.provider]
+                  : c?.state.profile,
+                c?.state.native?.model,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              <p>{activityLabel(c?.state.active?.state, t)}</p>
             </div>
-            {c && <RunReadings c={c} />}
+            {c && <RunReadings c={c} literal={!!live?.report?.literal} />}
             {live && c && <RunDetails live={live} c={c} />}
           </>
         ) : panel === "history" && project ? (
@@ -619,12 +904,7 @@ function ReviewPanel({
         ) : !data ? (
           <i className="spin" />
         ) : !current || data.error ? (
-          warn(
-            t(
-              "Workspace unavailable. Check the project and access.",
-              "工作区不可用，请核对项目和权限。",
-            ),
-          )
+          warn(gitFailure(data?.error, t))
         ) : panel === "trees" && status && project ? (
           <Trees
             locked={!!restricted || !!c?.readOnly}
@@ -661,8 +941,8 @@ function ReviewPanel({
                     }}
                   >
                     {turn
-                      ? t("Turn changes", "本轮变更")
-                      : t("Workspace", "工作区")}
+                      ? msg(t, "inspector.turnChanges")
+                      : msg(t, "inspector.workspace")}
                     {down}
                   </button>
                   {totals && (
@@ -677,19 +957,20 @@ function ReviewPanel({
                     className="small mute"
                     onClick={() => stage(turnStage.value!)}
                   >
-                    {t("Stage turn changes", "暂存本轮变更")}
+                    {msg(t, "inspector.stageTurnChanges")}
                   </button>
                 )}
                 {!turn && files.length > 0 && (
                   <button
                     className="small mute"
-                    onClick={() =>
-                      stage(status.files.length ? status.files : status.staged)
-                    }
+                    disabled={!bulk.length || !bulk.every(canStage)}
+                    onClick={() => stage(bulk)}
                   >
-                    {status.files.length
-                      ? t("Stage all", "全部暂存")
-                      : t("Unstage", "取消暂存")}
+                    {bulk[0]?.scope === "staged"
+                      ? msg(t, "inspector.unstage")
+                      : focusDiff
+                        ? msg(t, "inspector.stageFile")
+                        : msg(t, "inspector.stageAll")}
                   </button>
                 )}
               </div>
@@ -698,10 +979,7 @@ function ReviewPanel({
                   <span className="grow cut">
                     {focused
                       ? focusDiff.path
-                      : t(
-                          "Requested change is no longer present",
-                          "所请求的变更已不存在",
-                        )}
+                      : msg(t, "inspector.requestedChangeIsNoLongerPresent")}
                   </span>
                   <button
                     onClick={() => {
@@ -713,21 +991,32 @@ function ReviewPanel({
                       refresh();
                     }}
                   >
-                    {t("All changes", "全部变更")}
+                    {msg(t, "inspector.allChanges")}
                   </button>
                 </div>
               )}
               {turn ? (
                 report ? (
                   report.files.map((f) => (
-                    <section className="patch" key={f.path}>
+                    <section className="patch" data-patch={f.path} key={f.path}>
                       <div className="row patchTop">{f.path}</div>
                       <Code {...code} path={f.path} patch={f.patch} />
                     </section>
                   ))
                 ) : (
                   <div className="banner">
-                    {t("No reported changes for this turn", "本轮没有报告变更")}
+                    {!changes ? (
+                      <i className="spin" />
+                    ) : changes.error ? (
+                      warn(msg(t, "inspector.couldNotLoadTurnChanges"))
+                    ) : changes.value?.partial || route?.turn ? (
+                      msg(
+                        t,
+                        "inspector.reportUnavailableOrOutsideRecentHistory",
+                      )
+                    ) : (
+                      msg(t, "inspector.noReportedChangesForThisTurn")
+                    )}
                   </div>
                 )
               ) : files.length ? (
@@ -736,7 +1025,11 @@ function ReviewPanel({
                     <Patch
                       key={row.scope + row.path + revision + status.revision}
                       {...{ code, row, stage }}
-                      folded={i > 7}
+                      locked={!canStage(row)}
+                      folded={
+                        i > 7 &&
+                        row.path !== position?.anchors.current.review.path
+                      }
                       count={(stats) =>
                         recordCounts((prev) =>
                           new Map(prev).set(row.scope + row.path, stats),
@@ -764,20 +1057,61 @@ function ReviewPanel({
               ) : (
                 <div className="banner">
                   <Icon name="pass" c="green" />
-                  {t("No pending changes", "工作区没有待提交的变更")}
+                  {msg(t, "inspector.noPendingChanges")}
                 </div>
               )}
-              {files.length > 0 && (
-                <p className="mute small row">
-                  <Icon name="quote" />
-                  {t(
-                    "Select lines to quote in conversation",
-                    "选择代码行，引用到对话中",
+              {files.some((row) => !canStage(row)) && (
+                <p className="small">
+                  {msg(
+                    t,
+                    "inspector.partialAndExternallyStagedChangesAreProtected",
                   )}
                 </p>
               )}
+              {position?.pendingGit &&
+                current &&
+                position.pendingGit.workspace === current.workspace && (
+                  <button
+                    onClick={async () => {
+                      const pending = position.pendingGit!;
+                      try {
+                        const result = await git.lookup(
+                          current,
+                          pending.key,
+                          pending.plan,
+                          new AbortController().signal,
+                        );
+                        if (result.state !== "unknown") {
+                          if (position.pendingGit !== pending) return;
+                          delete position.pendingGit;
+                          if (result.state === "completed")
+                            settled(pending.preview);
+                          refresh();
+                        }
+                        toast(
+                          result.state === "completed"
+                            ? msg(t, "actions.completed")
+                            : result.state === "failed"
+                              ? msg(t, "inspector.failed")
+                              : msg(t, "inspector.outcomeUnknown"),
+                        );
+                      } catch {
+                        toast(msg(t, "inspector.receiptUnavailableTryAgain"));
+                      }
+                    }}
+                  >
+                    {msg(t, "inspector.checkReceipt")} ·{" "}
+                    {position.pendingGit.key}
+                  </button>
+                )}
+              {files.length > 0 && (
+                <p className="mute small row">
+                  <Icon name="quote" />
+                  {msg(t, "inspector.selectLinesToQuoteInConversation")}
+                </p>
+              )}
               <button className="mute small" onClick={refresh}>
-                {t("Refresh", "刷新")}
+                {msg(t, "inspector.refresh")}
               </button>
             </>
           )
@@ -800,11 +1134,11 @@ function ReviewPanel({
             }}
           >
             <Icon name="quote" />
-            {t("Quote in conversation", "引用到对话")}
+            {msg(t, "inspector.quoteInConversation")}
           </button>
           <Tool
             icon="x"
-            label={t("Clear selection", "取消选择")}
+            label={msg(t, "inspector.clearSelection")}
             onClick={() => pick(undefined)}
           />
         </div>
@@ -827,7 +1161,7 @@ function ReviewPanel({
               }}
             >
               <Icon name="commit" />
-              {t("Commit", "提交")}
+              {msg(t, "inspector.commit")}
               {status.staged.length ? " (" + status.staged.length + ")" : ""}
             </button>
           </div>
@@ -835,7 +1169,7 @@ function ReviewPanel({
       )}
       {commit !== undefined && status && (
         <Popup
-          title={t("Commit changes", "提交变更")}
+          title={msg(t, "inspector.commitChanges")}
           close={() => write(undefined)}
         >
           <p>
@@ -844,7 +1178,7 @@ function ReviewPanel({
           {status.staged.length ? (
             <>
               <p className="small">
-                {t("Includes all staged files", "包含全部暂存文件")}
+                {msg(t, "inspector.includesAllStagedFiles")}
               </p>
               <ul>
                 {status.staged.map((row) => (
@@ -853,12 +1187,9 @@ function ReviewPanel({
               </ul>
               {changed && (
                 <div className="banner">
-                  {t(
-                    "The staged files or branch changed. Review the new selection.",
-                    "暂存区或分支已变化，请重新核对。",
-                  )}
+                  {msg(t, "inspector.theStagedFilesOrBranchChangedReview")}
                   <button onClick={() => reviewIndex(status)}>
-                    {t("Use current staged files", "选择当前暂存文件")}
+                    {msg(t, "inspector.useCurrentStagedFiles")}
                   </button>
                 </div>
               )}
@@ -866,7 +1197,7 @@ function ReviewPanel({
                 className="field"
                 value={commit}
                 onChange={(e) => write((message.current = e.target.value))}
-                placeholder={t("Commit message", "提交说明")}
+                placeholder={msg(t, "inspector.commitMessage")}
               />
               <div className="actions">
                 <button
@@ -882,7 +1213,7 @@ function ReviewPanel({
                     write(undefined);
                   }}
                 >
-                  {t("Review commit", "核对提交")}
+                  {msg(t, "inspector.reviewCommit")}
                 </button>
               </div>
             </>
@@ -891,23 +1222,29 @@ function ReviewPanel({
               className="border"
               onClick={() => {
                 write(undefined);
-                stage(status.files);
+                stage(bulk);
               }}
             >
-              {t("Stage changes first", "先暂存变更")}
+              {msg(t, "inspector.stageChangesFirst")}
             </button>
           )}
         </Popup>
       )}
       {plan && current && status && !restricted && !c?.readOnly && (
         <ConfirmGit
-          {...{ plan, status, target: current }}
-          refresh={() => {
-            if (plan.action === "commit") {
-              message.current = "";
-              reviewIndex(undefined);
-            }
+          track={(view, key) => {
+            if (!position) return;
+            if (key && view)
+              position.pendingGit = {
+                preview: view,
+                key,
+                workspace: current.workspace,
+                plan: { action: plan.action, revision: plan.revision },
+              };
+            else delete position.pendingGit;
           }}
+          {...{ plan, status, target: current }}
+          refresh={settled}
           close={() => {
             preview(undefined);
             refresh();
@@ -919,6 +1256,7 @@ function ReviewPanel({
 }
 type SourceProps = Pick<CodeProps, "anchor" | "sid" | "pick" | "selected">;
 function Patch({
+  locked,
   count,
   row,
   code,
@@ -931,14 +1269,12 @@ function Patch({
   code: SourceProps;
   stage: (rows: git.Status["files"]) => void;
   load: (s: AbortSignal) => Promise<Review>;
+  locked: boolean;
   folded: boolean;
 }) {
   const [hide, fold] = useState(folded),
     t = useText();
-  const result = useLoad(
-    (s) => (hide ? Promise.resolve(undefined) : load(s)),
-    String(hide),
-  );
+  const result = useLoad(load, String(row.digest));
   const patch = result?.value?.kind === "diff" ? result.value.patch : null,
     stats = patch && patchStats(patch);
   useEffect(() => {
@@ -961,10 +1297,11 @@ function Patch({
         )}
         <Tool
           label={
-            staged ? t("Unstage", "取消暂存") : t("Stage file", "暂存文件")
+            staged ? msg(t, "inspector.unstage") : msg(t, "inspector.stageFile")
           }
           icon={staged ? "pass" : "plus"}
           c={staged ? "green" : ""}
+          disabled={locked}
           onClick={() => stage([row])}
         />
       </div>
@@ -975,7 +1312,7 @@ function Patch({
           <i className="spin" />
         ) : (
           <div className="banner">
-            {t("Patch unavailable or binary file", "差异不可用或文件为二进制")}
+            {msg(t, "inspector.patchUnavailableOrBinaryFile")}
           </div>
         ))}
     </section>
@@ -1020,26 +1357,46 @@ function Files({
           </button>
           <Tool
             icon="attach"
-            label={t("Reference file", "引用文件")}
+            label={msg(t, "inspector.referenceFile")}
             onClick={() => cite(path)}
           />
         </div>
         {page.kind === "binary" ? (
           <p>
-            {t("Binary file", "二进制文件")} · {page.size} B
+            {msg(t, "inspector.binaryFile")} · {page.size} B
           </p>
         ) : (
           <>
-            {page.query.offset === 0 && page.next === null ? (
-              <Code {...code} path={path} text={page.content} />
-            ) : (
-              <pre className="terminal">{page.content}</pre>
+            <Code
+              key={JSON.stringify(page.query)}
+              {...code}
+              path={path}
+              firstLine={page.firstLine}
+              offset={page.query.offset}
+              match={page.query.match}
+              text={page.content}
+            />
+            {page.previous !== undefined && page.previous > 0 && (
+              <button
+                onClick={() =>
+                  visit({ kind: "file", path, offset: page.previous! })
+                }
+              >
+                {msg(t, "inspector.previousPage")}
+              </button>
+            )}
+            {page.query.offset > 0 && (
+              <button onClick={() => visit({ kind: "file", path, offset: 0 })}>
+                {msg(t, "inspector.readFromStart")}
+              </button>
             )}
             {page.next !== null && (
               <button
-                onClick={() => visit({ ...page.query, offset: page.next! })}
+                onClick={() =>
+                  visit({ kind: "file", path, offset: page.next! })
+                }
               >
-                {t("Next", "下一页")}
+                {msg(t, "inspector.next")}
               </button>
             )}
           </>
@@ -1061,7 +1418,9 @@ function Files({
           }}
         >
           <Icon name="search" />
-          {search === undefined ? t("Search", "搜索") : t("Close", "关闭")}
+          {search === undefined
+            ? msg(t, "inspector.search")
+            : msg(t, "inspector.close")}
         </button>
       </div>
       {search !== undefined && (
@@ -1071,13 +1430,13 @@ function Files({
               aria-pressed={mode === "path"}
               onClick={() => setMode("path")}
             >
-              {t("File name", "文件名")}
+              {msg(t, "inspector.fileName")}
             </button>
             <button
               aria-pressed={mode === "content"}
               onClick={() => setMode("content")}
             >
-              {t("Contents", "文件内容")}
+              {msg(t, "inspector.contents")}
             </button>
           </div>
           <input
@@ -1085,8 +1444,8 @@ function Files({
             autoFocus
             placeholder={
               mode === "path"
-                ? t("Search file names", "搜索文件名")
-                : t("Search contents", "搜索文件内容")
+                ? msg(t, "inspector.searchFileNames")
+                : msg(t, "inspector.searchContents")
             }
             value={search}
             onChange={(e) => find(e.target.value)}
@@ -1101,29 +1460,48 @@ function Files({
         <Icon name="branch" />
         {status?.branch} ·{" "}
         {project?.managed
-          ? t("Separate worktree", "独立工作树")
-          : t("Project directory", "项目目录")}
+          ? msg(t, "inspector.separateWorktree")
+          : msg(t, "inspector.projectDirectory")}
       </p>
       {path && <Option icon="back" label=".." onClick={parent} />}
-      {page.items.map((item) => (
-        <Option
-          key={item.path + ("offset" in item ? ":" + item.offset : "")}
-          icon={"directory" in item && item.directory ? "folder" : "file"}
-          label={"name" in item ? item.name : item.path}
-          tail={more}
-          onClick={() =>
-            visit(
-              "directory" in item && item.directory
-                ? { kind: "tree", path: item.path }
-                : {
-                    kind: "file",
-                    path: item.path,
-                    offset: "offset" in item ? item.offset : 0,
-                  },
-            )
-          }
-        />
-      ))}
+      {page.items
+        .slice()
+        .sort(
+          (a, b) =>
+            Number("directory" in b && b.directory) -
+            Number("directory" in a && a.directory),
+        )
+        .map((item) => (
+          <Option
+            key={item.path + ("offset" in item ? ":" + item.offset : "")}
+            icon={"directory" in item && item.directory ? "folder" : "file"}
+            label={"name" in item ? item.name : item.path}
+            detail={[
+              status?.staged.some((r) => r.path === item.path) &&
+                msg(t, "inspector.staged"),
+              status?.files.some((r) => r.path === item.path) &&
+                msg(t, "inspector.modified"),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+            tail={more}
+            onClick={() =>
+              visit(
+                "directory" in item && item.directory
+                  ? { kind: "tree", path: item.path }
+                  : {
+                      kind: "file",
+                      path: item.path,
+                      offset: "offset" in item ? item.offset : 0,
+                      ...(page.kind === "search" &&
+                        page.query.mode === "content" && {
+                          match: page.query.q,
+                        }),
+                    },
+              )
+            }
+          />
+        ))}
       {page.next && (
         <button
           onClick={() =>
@@ -1134,7 +1512,7 @@ function Files({
             )
           }
         >
-          {t("More", "更多")}
+          {msg(t, "actions.more")}
         </button>
       )}
     </>
@@ -1167,15 +1545,19 @@ export function BranchMenu({
       const scope = sid ? { sid } : target;
       if ((await resolveWorkspace(user, scope, signal)) !== target.workspace)
         throw new Failure(409);
-      const status = await git.status(target, signal);
-      const branches = await git.branches(target, signal);
-      return { status, branches };
+      // Listing accessible directories does not require branch management.
+      const spaces = await workspaces(user, project.id, signal);
+      const current = await git.treeStatus(target, signal).catch(() => null);
+      const status = current && { ...current, list: [] };
+      const branches =
+        status && (await git.branches(target, signal).catch(() => null));
+      return { status, branches, spaces };
     },
     JSON.stringify([sid, target.workspace, attempt]),
   );
   const status = data?.value?.status;
   const root = d.catalog.projects.find((row) => row.id === project.id);
-  const title = t("New independent worktree", "新建独立工作树");
+  const title = msg(t, "inspector.newIndependentWorktree");
   function open(selected: Target) {
     close();
     d.start(selected);
@@ -1186,7 +1568,7 @@ export function BranchMenu({
     return (
       <Popup
         key="loading"
-        title={t("Branches and worktrees", "分支与工作树")}
+        title={msg(t, "inspector.branchesAndWorktrees")}
         anchor={anchor}
         restore={anchor}
         kind="menu"
@@ -1219,12 +1601,12 @@ export function BranchMenu({
     return (
       <Popup title={title} close={close} restore={anchor}>
         <p>
-          {t("Start from ", "从 ")}
+          {msg(t, "inspector.startFrom")}
           {status.branch}
-          {t(" without uncommitted changes.", " 创建，不带入未提交的修改。")}
+          {msg(t, "inspector.withoutUncommittedChanges")}
         </p>
         <label>
-          {t("Branch name", "分支名称")}
+          {msg(t, "inspector.branchName")}
           <input
             autoFocus
             className="field"
@@ -1233,7 +1615,7 @@ export function BranchMenu({
           />
         </label>
         <div className="actions">
-          <button onClick={close}>{t("Cancel", "取消")}</button>
+          <button onClick={close}>{msg(t, "actions.cancel")}</button>
           <button
             className="primary"
             disabled={!name.trim() || !status.branch}
@@ -1246,70 +1628,71 @@ export function BranchMenu({
               })
             }
           >
-            {t("Review and create", "复核并创建")}
+            {msg(t, "inspector.reviewAndCreate")}
           </button>
         </div>
       </Popup>
     );
   return (
     <Popup
-      title={t("Branches and worktrees", "分支与工作树")}
+      title={msg(t, "inspector.branchesAndWorktrees")}
       anchor={anchor}
       restore={anchor}
       kind="menu"
       close={close}
     >
       <Section>
-        {t("Worktree", "工作树")} ·{" "}
+        {msg(t, "inspector.worktree")} ·{" "}
         {project.managed
-          ? t("Independent", "独立")
-          : t("Project directory", "项目目录")}
+          ? msg(t, "inspector.independent")
+          : msg(t, "inspector.projectDirectory")}
       </Section>
       <Option
         icon="branch"
         label={title}
         detail={
           status?.branch
-            ? t("Create a branch from ", "从 ") +
+            ? msg(t, "inspector.createABranchFrom") +
               status.branch +
-              t("", " 创建分支")
+              msg(t, "inspector.label2")
             : undefined
         }
-        disabled={restricted || !status?.branch || !status.head}
+        disabled={
+          restricted || !data.value?.branches || !status?.branch || !status.head
+        }
         onClick={() => create(true)}
       />
       <Option
         icon="edit"
-        label={t("New session in this worktree", "在此工作树新建会话")}
+        label={msg(t, "inspector.newSessionInThisWorktree")}
         onClick={() => open(project)}
       />
       {rule}
-      <Section>{t("Available worktrees", "可用工作树")}</Section>
-      {root && (
+      <Section>{msg(t, "inspector.availableWorktrees")}</Section>
+      {data.value && (
+        <WorktreeRows
+          target={target}
+          status={data.value.status}
+          spaces={data.value.spaces}
+          rootName={root?.name ?? project.name}
+          open={(space) =>
+            open({ ...project, workspaceId: space.id, managed: !!space.branch })
+          }
+        />
+      )}
+      {!data.value && root && (
         <Option
           icon="folder"
           label={root.name}
-          detail={t("Project directory", "项目目录")}
+          detail={msg(t, "inspector.projectDirectory")}
           tail={tick(target.workspace === root.workspaceId)}
           onClick={() => open(root)}
         />
       )}
-      {status?.list.map((w) => (
-        <Option
-          key={w.workspaceId}
-          icon="branch"
-          label={w.branch}
-          detail={t("Independent worktree", "独立工作树")}
-          tail={tick(target.workspace === w.workspaceId)}
-          onClick={() =>
-            open({ ...project, workspaceId: w.workspaceId, managed: true })
-          }
-        />
-      ))}
-      {!data.value ? (
+      {!data.value?.branches ? (
         <Option
           icon="retry"
-          label={t("Git unavailable · Retry", "Git 不可用 · 重试")}
+          label={msg(t, "inspector.gitUnavailableRetry")}
           onClick={() => retry((n) => n + 1)}
         />
       ) : (
@@ -1317,7 +1700,7 @@ export function BranchMenu({
         status && (
           <>
             {rule}
-            <Section>{t("Switch branch", "切换分支")}</Section>
+            <Section>{msg(t, "inspector.switchBranch")}</Section>
             {data.value.branches.map((b) => (
               <Option
                 key={b.branch}
@@ -1325,7 +1708,7 @@ export function BranchMenu({
                 label={b.branch}
                 detail={
                   b.busy && status.branch !== b.branch
-                    ? t("In use", "正在使用")
+                    ? msg(t, "inspector.inUse")
                     : undefined
                 }
                 tail={tick(b.branch === status.branch)}
@@ -1345,7 +1728,7 @@ export function BranchMenu({
       {rule}
       <Option
         icon="settings"
-        label={t("Manage branches and worktrees", "管理分支与工作树")}
+        label={msg(t, "inspector.manageBranchesAndWorktrees")}
         onClick={() => {
           close();
           manage();
@@ -1355,7 +1738,20 @@ export function BranchMenu({
   );
 }
 
+export function gitFailure(error: unknown, t: Copy) {
+  if (error instanceof Failure) {
+    if (error.status === 403) return msg(t, "inspector.gitDenied");
+    if ([409, 412].includes(error.status)) return msg(t, "inspector.gitStale");
+    if (error.status === 404)
+      return msg(t, "inspector.workspaceUnavailableCheckTheProjectAndAccess");
+    if (error.status === 413) return msg(t, "inspector.gitOversize");
+    if (error.code && errorHint(error.code, t))
+      return errorHint(error.code, t)!;
+  }
+  return msg(t, "inspector.gitTemporary");
+}
 function ConfirmGit({
+  track,
   createTree,
   plan,
   status,
@@ -1363,11 +1759,12 @@ function ConfirmGit({
   refresh,
   close,
 }: {
+  track?: (view?: git.Preview, key?: string) => void;
   createTree?: ((workspaceId: string) => void) | undefined;
   plan: git.Plan;
   status: git.Status;
   target: git.Target;
-  refresh: () => void;
+  refresh: (view: git.Preview) => void;
   close: () => void;
 }) {
   const t = useText(),
@@ -1383,16 +1780,18 @@ function ConfirmGit({
   }, key);
   const view = loaded?.value;
   const title = {
-    stage: t("Stage", "暂存"),
-    unstage: t("Unstage", "取消暂存"),
-    commit: t("Commit", "提交"),
-    branchSwitch: t("Switch branch", "切换分支"),
+    stage: msg(t, "inspector.stage"),
+    unstage: msg(t, "inspector.unstage"),
+    commit: msg(t, "inspector.commit"),
+    branchSwitch: msg(t, "inspector.switchBranch"),
     branchCreate: createTree
-      ? t("Create worktree and start session", "新建工作树并开始会话")
-      : t("Create branch", "新建分支"),
+      ? msg(t, "inspector.createWorktreeAndStartSession")
+      : msg(t, "inspector.createBranch"),
   }[plan.action];
   async function confirm() {
     if (!view || pending) return;
+    fail("");
+    track?.(view, key);
     wait(true);
     try {
       const result = unknown
@@ -1403,8 +1802,10 @@ function ConfirmGit({
         receipt(true);
         return;
       }
+      track?.();
       if (result.state === "failed") {
-        fail(t("Action failed. Refresh changes.", "操作失败，请刷新变更。"));
+        receipt(false);
+        fail(msg(t, "inspector.actionFailedRefreshChanges"));
         return;
       }
       if (createTree && plan.action === "branchCreate" && status.head) {
@@ -1417,28 +1818,28 @@ function ConfirmGit({
           if (!ctl.signal.aborted) createTree(workspaceId);
         } catch {
           fail(
-            t(
-              "Branch created. Verify worktrees before continuing.",
-              "分支已创建，请核对工作树后继续。",
-            ),
+            msg(t, "inspector.branchCreatedVerifyWorktreesBeforeContinuing"),
           );
         }
         return;
       }
       toast(
         title +
-          t(" completed", "完成") +
+          msg(t, "inspector.completed") +
           (result.commit ? " · " + result.commit.slice(0, 10) : ""),
       );
       close();
-      refresh();
-    } catch {
-      fail(
-        t(
-          "Could not verify the action. Review current changes before retrying.",
-          "无法核实操作结果。请先核对当前变更。",
-        ),
-      );
+      refresh(view);
+    } catch (error) {
+      if (
+        !unknown &&
+        error instanceof Failure &&
+        error.status >= 400 &&
+        error.status < 500
+      )
+        track?.();
+      else receipt(true);
+      fail(gitFailure(error, t));
     } finally {
       wait(false);
     }
@@ -1448,12 +1849,7 @@ function ConfirmGit({
       {!loaded ? (
         <i className="spin" />
       ) : !view ? (
-        <p role="alert">
-          {t(
-            "Check write access, overlapping workspaces and current Git state.",
-            "请核对写入权限、重叠工作区和当前 Git 状态。",
-          )}
-        </p>
+        <p role="alert">{gitFailure(loaded?.error, t)}</p>
       ) : (
         <>
           <p>
@@ -1461,10 +1857,26 @@ function ConfirmGit({
             {"startPoint" in plan ? " · " + plan.startPoint : ""}
             {"branch" in plan ? " → " + plan.branch : ""}
           </p>
+          {plan.action === "commit" && (
+            <>
+              <h4>{msg(t, "inspector.completeIndex")}</h4>
+              {status.staged.map((row) => (
+                <div key={row.path}>
+                  {row.change} · {row.path}
+                </div>
+              ))}
+              <h4>{msg(t, "inspector.leaveUnstaged")}</h4>
+              {status.files.map((row) => (
+                <div key={row.path}>
+                  {row.change} · {row.path}
+                </div>
+              ))}
+            </>
+          )}
           {view.commit && "message" in plan && (
             <p>
               {view.commit.name} · {view.commit.email} <br />
-              {t("Tree", "提交树")} · {view.commit.tree}
+              {msg(t, "inspector.tree")} · {view.commit.tree}
               <br />
               {plan.message}
             </p>
@@ -1473,22 +1885,16 @@ function ConfirmGit({
             <details key={p.path} open>
               <summary>{p.path}</summary>
               <pre className="terminal">
-                {p.patch ?? t("Binary file", "二进制文件")}
+                {p.patch ?? msg(t, "inspector.binaryFile")}
               </pre>
             </details>
           ))}
           <p className="info">
-            {t(
-              "Git hooks are disabled. Other processes may change files.",
-              "Git 钩子已禁用，其他进程仍可能修改文件。",
-            )}
+            {msg(t, "inspector.gitHooksAreDisabledOtherProcessesMay")}
           </p>
           {unknown && (
             <div className="banner">
-              {t(
-                "Outcome unknown. Check receipt before retrying.",
-                "结果未知，请先核对回执。",
-              )}
+              {msg(t, "inspector.outcomeUnknownCheckReceiptBeforeRetrying")}
             </div>
           )}
         </>
@@ -1496,14 +1902,14 @@ function ConfirmGit({
       {error && <p role="alert">{error}</p>}
       <div className="actions">
         <button disabled={pending} onClick={close}>
-          {t("Cancel", "取消")}
+          {msg(t, "actions.cancel")}
         </button>
         <button
           className="primary"
-          disabled={!view || pending || !!error}
+          disabled={!view || pending || (!!error && !unknown)}
           onClick={confirm}
         >
-          {unknown ? t("Check receipt", "核对回执") : title}
+          {unknown ? msg(t, "inspector.checkReceipt") : title}
         </button>
       </div>
     </Popup>
@@ -1528,41 +1934,70 @@ function Trees({
     [name, edit] = useState(""),
     [base, fromBranch] = useState(""),
     [tree, choose] = useState<git.Tree>(),
+    [attempt, retry] = useState(0),
     [pending, wait] = useState(false);
   const result = useLoad(
     async (signal) => ({
       rows: await git.branches(target, signal),
-      list: (await git.status(target, signal)).list,
+      status: await git.status(target, signal),
+      spaces: await workspaces(target.user, project.id, signal),
     }),
-    target.workspace,
+    JSON.stringify([target.workspace, status.revision, attempt]),
   );
   useEffect(() => {
     if (locked) choose(undefined);
   }, [locked]);
   const rev = status.revision;
+  const selected =
+    tree && tree.action !== "create"
+      ? result?.value?.spaces.find((w) => w.id === tree.workspaceId)
+      : undefined;
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), [target.workspace]);
   async function confirm() {
     if (!tree || pending || locked) return;
+    const ctl = (controller.current = new AbortController());
     wait(true);
     try {
-      const workspaceId = await git.manage(
-        target,
-        tree,
-        new AbortController().signal,
-      );
+      if (tree.action !== "create") {
+        const space = (
+          await workspaces(target.user, project.id, ctl.signal)
+        ).find((w) => w.id === tree.workspaceId);
+        const current =
+          space &&
+          (await git.treeStatus(
+            { ...target, workspace: space.id },
+            ctl.signal,
+          ));
+        if (
+          !space ||
+          !selected ||
+          !canManage(tree, space, current) ||
+          space.overlap !== selected.overlap ||
+          directory(space) !== directory(selected)
+        ) {
+          toast(msg(t, "trees.changed"));
+          return;
+        }
+      }
+      ctl.signal.throwIfAborted();
+      const workspaceId = await git.manage(target, tree, ctl.signal);
       if (tree.action === "create")
         start({ ...project, workspaceId, managed: true });
       else refresh();
-    } catch {
-      toast(
-        t(
-          "Review worktree status before trying again.",
-          "请先核对工作树状态再重试。",
-        ),
-      );
-      refresh();
+    } catch (error) {
+      if (!ctl.signal.aborted)
+        toast(
+          error instanceof Failure && error.status === 403
+            ? gitFailure(error, t)
+            : msg(t, "inspector.reviewWorktreeStatusBeforeTryingAgain"),
+        );
     } finally {
-      choose(undefined);
-      wait(false);
+      if (!ctl.signal.aborted) {
+        choose(undefined);
+        wait(false);
+        retry((n) => n + 1);
+      }
     }
   }
   return (
@@ -1571,10 +2006,10 @@ function Trees({
         {project.name} · {status.branch}
       </Section>
       <label className="row small">
-        {t("Start from", "起始分支")}
+        {msg(t, "inspector.startFrom2")}
         <select
           className="field"
-          aria-label={t("Start from", "起始分支")}
+          aria-label={msg(t, "inspector.startFrom2")}
           value={base || status.branch || ""}
           onChange={(e) => fromBranch(e.target.value)}
         >
@@ -1588,7 +2023,7 @@ function Trees({
       <input
         className="field"
         value={name}
-        placeholder={t("Branch name", "分支名称")}
+        placeholder={msg(t, "inspector.branchName")}
         onChange={(e) => edit(e.target.value)}
       />
       <button
@@ -1604,12 +2039,12 @@ function Trees({
         }
       >
         <Icon name="plus" />
-        {t("Create branch", "新建分支")}
+        {msg(t, "inspector.createBranch")}
       </button>
-      <Section>{t("Branches", "分支")}</Section>
+      <Section>{msg(t, "inspector.branches")}</Section>
       {result?.error !== undefined && (
         <div className="banner">
-          {t("Branch management unavailable", "分支管理不可用")}
+          {msg(t, "inspector.branchManagementUnavailable")}
         </div>
       )}
       {result?.value?.rows.map((b) => (
@@ -1631,7 +2066,7 @@ function Trees({
             <Tool
               icon="plus"
               disabled={locked}
-              label={t("Create worktree", "创建工作树")}
+              label={msg(t, "inspector.createWorktree")}
               onClick={() =>
                 choose({
                   action: "create",
@@ -1643,53 +2078,90 @@ function Trees({
           )}
         </div>
       ))}
-      <Section>{t("Separate worktrees", "独立工作树")}</Section>
-      {result?.value?.list.map((w) => (
-        <div className="row" key={w.workspaceId}>
-          <Option
-            icon="folder"
-            label={w.branch}
-            onClick={() =>
-              start({ ...project, workspaceId: w.workspaceId, managed: true })
-            }
-          />
-          <Tool
-            icon="edit"
-            disabled={locked || !name.trim()}
-            label={t("Rename branch", "重命名分支")}
-            onClick={() => choose({ ...w, action: "rename", newBranch: name })}
-          />
-          <Tool
-            icon="x"
-            disabled={locked}
-            label={t("Remove worktree", "移除工作树")}
-            onClick={() => choose({ ...w, action: "remove" })}
-          />
-        </div>
-      ))}
+      <Section>{msg(t, "inspector.separateWorktrees")}</Section>
+      <p className="info">{msg(t, "trees.protected")}</p>
+      <button
+        className="border"
+        disabled={!result || pending}
+        onClick={() => retry((n) => n + 1)}
+      >
+        {msg(t, "trees.retry")}
+      </button>
+      {result?.value && (
+        <WorktreeRows
+          target={target}
+          status={result.value.status}
+          spaces={result.value.spaces}
+          rootName={project.name}
+          open={(space) =>
+            start({
+              ...project,
+              workspaceId: space.id,
+              managed: !!space.branch,
+            })
+          }
+          edit={choose}
+          locked={locked}
+        />
+      )}
       {tree && (
         <Popup
           close={() => choose(undefined)}
           busy={pending}
           title={
             tree.action === "create"
-              ? t("Create worktree", "创建工作树")
+              ? msg(t, "inspector.createWorktree")
               : tree.action === "remove"
-                ? t("Remove worktree", "移除工作树")
-                : t("Rename branch", "重命名分支")
+                ? msg(t, "inspector.removeWorktree")
+                : msg(t, "inspector.renameBranch")
           }
         >
-          <p>
-            {tree.branch} · {tree.expectedOid.slice(0, 10)}{" "}
-            {"newBranch" in tree && " → " + tree.newBranch}
+          {selected && (
+            <div className="treeReview">
+              <p>
+                {[
+                  directory(selected),
+                  workspaceStatus(selected, t),
+                  msg(t, "trees.clean"),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              <p>{msg(t, "trees.protected")}</p>
+              {tree.action === "remove" && (
+                <p>
+                  {msg(t, "trees.retained", {
+                    folder: "retired-yiwo-" + tree.workspaceId,
+                  })}
+                </p>
+              )}
+            </div>
+          )}
+          <p className="treeReview">
+            {tree.branch} · {tree.expectedOid}{" "}
+            {"newBranch" in tree && (
+              <input
+                className="field"
+                aria-label={msg(t, "inspector.newBranchName")}
+                value={tree.newBranch}
+                onChange={(e) => choose({ ...tree, newBranch: e.target.value })}
+              />
+            )}
           </p>
           <div className="actions">
             <button
               className="primary"
-              disabled={locked || pending}
+              disabled={
+                locked ||
+                pending ||
+                (tree.action !== "create" && !selected) ||
+                ("newBranch" in tree &&
+                  (!tree.newBranch.trim() ||
+                    tree.newBranch.toLowerCase() === tree.branch.toLowerCase()))
+              }
               onClick={confirm}
             >
-              {t("Confirm", "确认")}
+              {msg(t, "inspector.confirm")}
             </button>
           </div>
         </Popup>
@@ -1702,10 +2174,10 @@ function History({ project }: { project: Target }) {
   const [query, filter] = useState("");
   const [attempt, retry] = useState(0);
   const status = {
-    available: t("Available", "可用"),
-    external: t("In use elsewhere · View only", "其他程序正在使用 · 仅查看"),
-    unverified: t("Occupancy unknown · View only", "无法核实占用情况 · 仅查看"),
-    unsupported: t("Unsupported format", "暂不支持此格式"),
+    available: msg(t, "inspector.available"),
+    external: msg(t, "inspector.inUseElsewhereViewOnly"),
+    unverified: msg(t, "inspector.occupancyUnknownViewOnly"),
+    unsupported: msg(t, "inspector.unsupportedFormat"),
   };
   const rows = useLoad(() => histories(user, project.id), project.id + attempt);
   const results = rows?.value?.filter((row) =>
@@ -1730,12 +2202,7 @@ function History({ project }: { project: Target }) {
       await refresh();
       await jump(id);
     } catch {
-      toast(
-        t(
-          "Could not verify import. Refresh the list.",
-          "无法核实导入结果，请刷新列表。",
-        ),
-      );
+      toast(msg(t, "inspector.couldNotVerifyImportRefreshTheList"));
     } finally {
       wait(false);
       choose(undefined);
@@ -1745,13 +2212,13 @@ function History({ project }: { project: Target }) {
     <>
       <input
         className="field"
-        placeholder={t("Search native history", "搜索原生历史")}
+        placeholder={msg(t, "inspector.searchNativeHistory")}
         value={query}
         onChange={(e) => filter(e.target.value)}
       />
       {rows?.error !== undefined ? (
         <button className="border" onClick={() => retry(attempt + 1)}>
-          {t("Could not load history. Retry", "无法加载历史，重试")}
+          {msg(t, "inspector.couldNotLoadHistoryRetry")}
         </button>
       ) : results?.length ? (
         results.map((row) => (
@@ -1762,7 +2229,7 @@ function History({ project }: { project: Target }) {
               row.source,
               row.preview?.model,
               row.preview?.session
-                ? t("Open session", "打开会话")
+                ? msg(t, "inspector.openSession")
                 : status[row.state],
             ]
               .filter(Boolean)
@@ -1774,15 +2241,11 @@ function History({ project }: { project: Target }) {
           />
         ))
       ) : (
-        <p>
-          {!rows
-            ? "…"
-            : t("No native sessions available", "没有可用的原生会话")}
-        </p>
+        <p>{!rows ? "…" : msg(t, "inspector.noNativeSessionsAvailable")}</p>
       )}
       {entry && (
         <Popup
-          title={t("Import native history", "导入原生历史")}
+          title={msg(t, "inspector.importNativeHistory")}
           close={() => choose(undefined)}
           busy={busy}
         >
@@ -1799,7 +2262,7 @@ function History({ project }: { project: Target }) {
           )}
           <div className="actions">
             <button className="primary" disabled={busy} onClick={connect}>
-              {t("Import", "导入")}
+              {msg(t, "inspector.import")}
             </button>
           </div>
         </Popup>
@@ -1808,14 +2271,38 @@ function History({ project }: { project: Target }) {
   );
 }
 function Members({ c }: { c: Conversation }) {
-  const { t, user } = useStudio(),
+  const { t, user, entries } = useStudio(),
+    [proposal, review] = useState<{
+      action: "grant" | "revoke";
+      name: string;
+      revision: number;
+      sid: string;
+    }>(),
+    [issue, fail] = useState<number>(),
     [revision, reload] = useState(0),
     [target, edit] = useState(""),
     [pending, wait] = useState(false);
-  const result = useLoad(() => viewers(user, c.state.sid), String(revision));
+  const result = useLoad(
+    () => viewers(user, c.state.sid),
+    c.state.sid + ":" + revision,
+  );
   const list = result?.value;
-  async function update(action: "grant" | "revoke", name: string) {
-    if (!list || pending) return;
+  const sid = c.state.sid;
+  function propose(action: "grant" | "revoke", name: string) {
+    if (list && !pending)
+      review({ action, name, revision: list.revision, sid });
+  }
+  async function update() {
+    if (
+      !proposal ||
+      !list ||
+      pending ||
+      proposal.sid !== sid ||
+      proposal.revision !== list.revision
+    )
+      return;
+    const { action, name } = proposal;
+    fail(undefined);
     wait(true);
     try {
       await changeSession(user, c.state, {
@@ -1823,62 +2310,139 @@ function Members({ c }: { c: Conversation }) {
         target: name,
         revision: list.revision,
       });
-      edit("");
-    } catch {
-      toast(
-        t(
-          "Could not verify access. Check the updated member list.",
-          "无法核实权限，请核对最新成员列表。",
-        ),
-      );
+      if (action === "grant") edit("");
+    } catch (error) {
+      fail(error instanceof Failure ? error.status : 0);
     } finally {
+      review(undefined);
       wait(false);
       reload((n) => n + 1);
     }
   }
   return (
     <>
+      {issue !== undefined && (
+        <p role="alert" className="banner red">
+          {msg(
+            t,
+            issue === 404
+              ? "inspector.shareUnavailable"
+              : issue === 409
+                ? "inspector.shareConflict"
+                : issue === 403
+                  ? "inspector.shareDenied"
+                  : "inspector.couldNotVerifyAccessCheckTheUpdated",
+          )}
+        </p>
+      )}
       {list ? (
         <>
+          <strong role="status">
+            {list.members.length
+              ? msg(t, "inspector.sharedWith", { count: list.members.length })
+              : msg(t, "inspector.privateSession")}
+          </strong>
           <p>
-            {t(
-              "Readers can see this conversation, including earlier messages and attachments.",
-              "只读成员可以查看会话历史和附件。",
-            )}
+            {msg(t, "inspector.readersCanSeeThisConversationIncludingEarlier")}
           </p>
           <input
             className="field"
-            placeholder={t("Member ID", "成员 ID")}
+            placeholder={msg(t, "inspector.memberID")}
+            aria-label={msg(t, "inspector.memberID")}
+            aria-describedby="memberHint"
             value={target}
-            onChange={(e) => edit(e.target.value)}
+            disabled={pending}
+            onChange={(e) => {
+              fail(undefined);
+              edit(e.target.value);
+            }}
           />
+          <p id="memberHint" className="small mute">
+            {msg(t, "inspector.memberHint")}
+          </p>
           <button
             className="primary"
             disabled={
               pending || !validMember(target) || list.members.includes(target)
             }
-            onClick={() => update("grant", target)}
+            onClick={() => propose("grant", target)}
           >
-            {t("Share read-only", "分享只读权限")}
+            {msg(t, "inspector.shareReadOnly")}
           </button>
+          {proposal &&
+            proposal.sid === sid &&
+            proposal.revision === list.revision && (
+              <Popup
+                title={msg(
+                  t,
+                  proposal.action === "grant"
+                    ? "inspector.confirmShare"
+                    : "inspector.confirmRevoke",
+                )}
+                busy={pending}
+                close={() => review(undefined)}
+              >
+                <p className="shareTarget">
+                  <bdi>
+                    {entries.find((e) => e.session.id === sid)?.title ?? sid}
+                  </bdi>
+                  <bdi>{proposal.name}</bdi>
+                  {msg(
+                    t,
+                    list.controls.has(proposal.name)
+                      ? "inspector.control"
+                      : "inspector.readOnly",
+                  )}
+                </p>
+                <p>
+                  {msg(
+                    t,
+                    proposal.action === "grant"
+                      ? "inspector.shareNotice"
+                      : "inspector.revokeNotice",
+                  )}
+                </p>
+                <div className="row">
+                  <button disabled={pending} onClick={() => review(undefined)}>
+                    {msg(t, "actions.cancel")}
+                  </button>
+                  <button
+                    disabled={pending}
+                    className={
+                      proposal.action === "grant" ? "primary" : "red border"
+                    }
+                    onClick={update}
+                  >
+                    {msg(
+                      t,
+                      proposal.action === "grant"
+                        ? "inspector.confirmShare"
+                        : "inspector.confirmRevoke",
+                    )}
+                  </button>
+                </div>
+              </Popup>
+            )}
           {list.members.map((m) => (
-            <div className="row" key={m}>
-              <bdi className="grow">{m}</bdi>
-              {list.controls.has(m)
-                ? t("Control", "控制")
-                : t("Read only", "只读")}
+            <div className="shareMember" key={m}>
+              <bdi>{m}</bdi>
+              <span className="small mute">
+                {list.controls.has(m)
+                  ? msg(t, "inspector.control")
+                  : msg(t, "inspector.readOnly")}
+              </span>
               <button
                 className="red"
                 disabled={pending}
-                onClick={() => update("revoke", m)}
+                onClick={() => propose("revoke", m)}
               >
-                {t("Revoke", "撤销")}
+                {msg(t, "inspector.revoke")}
               </button>
             </div>
           ))}
         </>
       ) : result ? (
-        t("No access to member list", "无法访问成员列表")
+        msg(t, "inspector.noAccessToMemberList")
       ) : (
         "…"
       )}
@@ -1886,33 +2450,66 @@ function Members({ c }: { c: Conversation }) {
   );
 }
 
-function RunReadings({ c }: { c: Conversation }) {
+export function RunReadings({
+  c,
+  literal,
+}: {
+  c: Conversation;
+  literal: boolean;
+}) {
   const t = useText();
   const coverage =
     c.display && composition(c.display.items, c.display.coverage);
   return (
     <>
+      <div className="inspectBlock">
+        {c.state.native && (
+          <p>
+            {c.state.native.host} · {c.state.native.root}
+          </p>
+        )}
+        <details>
+          <summary>{msg(t, "inspector.sessionAndSynchronization")}</summary>
+          <p>
+            {msg(t, "displaypanel.session")} · {c.state.sid}
+          </p>
+          <p>
+            {msg(t, "displaypanel.binding")} · {c.state.bindingId} ·{" "}
+            {c.state.profile} · #{c.state.profileRevision}
+          </p>
+          <p>
+            {msg(t, "inspector.revision")} · {c.state.revision}
+          </p>
+          <p>
+            {msg(t, "inspector.eventPosition")} · {c.state.through} /{" "}
+            {c.state.high}
+          </p>
+          <button onClick={c.refresh}>{msg(t, "inspector.reconnect")}</button>
+        </details>
+      </div>
+      <details className="inspectBlock">
+        <summary>{msg(t, "actions.thinkingDisplay")}</summary>
+        <ThinkingChoices />
+      </details>
       <div data-readings="">
         {c.display?.items.length ? (
           <>
             {coverage && (
               <p className="info">
                 {coverage === "complete"
-                  ? t("Complete composition", "完整组成")
-                  : t("Partial composition", "部分组成")}
+                  ? msg(t, "inspector.completeComposition")
+                  : msg(t, "inspector.partialComposition")}
               </p>
             )}
-            <Usage items={c.display.items} t={t} />
+            <Metrics c={c} literal={literal} t={t} />
           </>
         ) : (
-          <p className="info">
-            {t("Unknown · awaiting readings", "暂无上下文用量数据。")}
-          </p>
+          <p className="info">{msg(t, "inspector.unknownAwaitingReadings")}</p>
         )}
       </div>
       <div className="row">
         <button className="border" onClick={c.refresh}>
-          {t("Refresh readings", "刷新用量")}
+          {msg(t, "inspector.refreshReadings")}
         </button>
         {!c.state.native &&
           !c.state.shared &&
@@ -1922,12 +2519,21 @@ function RunReadings({ c }: { c: Conversation }) {
       {c.state.events
         .filter((e) => e.type === "turn.completed")
         .map((e) => (
-          <details key={e.seq} data-seq={e.seq} className="card">
+          <details key={e.seq} data-seq={e.seq} className="card readingCard">
             <summary>
-              {t("Completed", "已完成")} · #{e.seq}
+              {msg(t, "actions.completed")} · #{e.seq}
             </summary>
-            <p className="info">{e.source}</p>
-            <p>{e.detail}</p>
+            {e.source && (
+              <p className="small">
+                {msg(t, "pane.messageSource")} ·{" "}
+                <bdi>{printable(e.source)}</bdi>
+              </p>
+            )}
+            {e.usage?.length ? (
+              <Usage items={e.usage} t={t} />
+            ) : (
+              msg(t, "inspector.usageNotReported")
+            )}
           </details>
         ))}
     </>

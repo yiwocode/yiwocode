@@ -1,3 +1,4 @@
+import { msg, type Copy, translator, languages } from "./i18n";
 import {
   createContext,
   useContext,
@@ -11,10 +12,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type SymbolName } from "./Symbols";
-import type { Copy } from "./Access";
 import type { usePresentation } from "./presentation";
 
-export const Locale = createContext<Copy>((en) => en);
+export const Locale = createContext<Copy>(translator(languages[0]));
 export const useText = () => useContext(Locale);
 export const Appearance = createContext<ReturnType<
   typeof usePresentation
@@ -62,6 +62,7 @@ export function Tool({
   );
 }
 export function Option({
+  onHover,
   icon,
   label,
   detail,
@@ -70,6 +71,7 @@ export function Option({
   disabled = false,
   onClick,
 }: {
+  onHover?: () => void;
   icon?: SymbolName | undefined;
   label: ReactNode;
   detail?: ReactNode;
@@ -81,6 +83,7 @@ export function Option({
   return (
     <button
       type="button"
+      onMouseEnter={onHover}
       className={"option" + (active ? " hi" : "")}
       disabled={disabled}
       onClick={onClick}
@@ -213,6 +216,50 @@ export function Popup({
           e.stopPropagation();
           if (!busy) close();
         }
+        if (
+          !keys &&
+          (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+          !(
+            e.target instanceof HTMLInputElement ||
+            e.target instanceof HTMLTextAreaElement ||
+            e.target instanceof HTMLSelectElement
+          )
+        ) {
+          const options = [
+            ...e.currentTarget.querySelectorAll<HTMLButtonElement>(
+              "button.option:enabled",
+            ),
+          ].filter((b) => b.offsetWidth);
+          if (options.length) {
+            e.preventDefault();
+            const i = options.indexOf(
+              document.activeElement as HTMLButtonElement,
+            );
+            options[
+              i < 0
+                ? e.key === "ArrowDown"
+                  ? 0
+                  : options.length - 1
+                : (i + (e.key === "ArrowUp" ? -1 : 1) + options.length) %
+                  options.length
+            ]?.focus();
+          }
+        }
+        if (
+          !keys &&
+          e.key === "Enter" &&
+          e.target instanceof HTMLInputElement &&
+          e.target.type === "text" &&
+          !e.target.form
+        ) {
+          const actions = e.currentTarget.querySelectorAll<HTMLButtonElement>(
+            ".actions button.primary:enabled",
+          );
+          if (actions.length === 1) {
+            e.preventDefault();
+            actions[0]?.click();
+          }
+        }
         if (e.key === "Tab") {
           const stops = [
             ...e.currentTarget.querySelectorAll<HTMLElement>(
@@ -234,7 +281,7 @@ export function Popup({
             {title}
             <Tool
               icon="x"
-              label={t("Close", "关闭")}
+              label={msg(t, "inspector.close")}
               onClick={close}
               disabled={busy}
             />
@@ -293,11 +340,15 @@ export function useHints() {
     document.addEventListener("pointerover", hover);
     document.addEventListener("pointerout", clear);
     document.addEventListener("pointerdown", clear);
+    document.addEventListener("scroll", clear, true);
+    document.addEventListener("keydown", clear, true);
     return () => {
       clear();
       document.removeEventListener("pointerover", hover);
       document.removeEventListener("pointerout", clear);
       document.removeEventListener("pointerdown", clear);
+      document.removeEventListener("scroll", clear, true);
+      document.removeEventListener("keydown", clear, true);
     };
   }, []);
 }

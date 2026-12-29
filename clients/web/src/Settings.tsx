@@ -1,3 +1,10 @@
+import { authenticator } from "./Access";
+import { AgentHub } from "./AgentHub";
+import { msg, type Message } from "./i18n";
+import { languages, preference, region } from "./i18n";
+import { workspaces } from "./sessions";
+import { connect } from "./servers";
+import { Failure } from "./api";
 import { available, type Profile, type Native } from "./native";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { useStudio, navButton } from "./Studio";
@@ -62,7 +69,7 @@ export function Settings() {
     const next = { ...v, ...changes };
     if (!look.save(next)) {
       look.choose(next);
-      toast(t("Saved for this tab only.", "仅保存在当前标签页。"));
+      toast(msg(t, "settings.savedForThisTabOnly"));
     }
   }
   const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
@@ -70,86 +77,62 @@ export function Settings() {
     [
       "general",
       "settings",
-      t("General", "通用"),
-      t("Set typing and workspace defaults.", "调整输入习惯和工作台默认行为。"),
+      msg(t, "settings.general"),
+      msg(t, "settings.setTypingAndWorkspaceDefaults"),
     ],
     [
       "appearance",
       "sun",
-      t("Appearance", "外观"),
-      t(
-        "Choose how you read on this device.",
-        "为这台设备选择合适的阅读环境。",
-      ),
+      msg(t, "actions.appearance"),
+      msg(t, "settings.chooseHowYouReadOnThisDevice"),
     ],
     [
       "agents",
       "terminal",
-      t("Agents and models", "Agent 与模型"),
-      t(
-        "New sessions use the last model you selected.",
-        "新会话会沿用最近使用的模型，也可以在这里更改默认值。",
-      ),
+      msg(t, "settings.agentsAndModels"),
+      msg(t, "agents.explain"),
     ],
     [
       "projects",
       "folder",
-      t("Projects and directories", "项目与目录"),
-      t(
-        "Manage the current server’s projects in the sidebar.",
-        "管理当前服务器上显示在侧栏的项目。",
-      ),
+      msg(t, "settings.projectsAndDirectories"),
+      msg(t, "settings.manageTheCurrentServerSProjectsIn"),
     ],
     [
       "servers",
       "monitor",
-      t("Servers", "服务器"),
-      t(
-        "Switch hosts or add a YiwoCode server.",
-        "切换工作主机，或添加另一台电脑上的 YiwoCode 服务。",
-      ),
+      msg(t, "settings.servers"),
+      msg(t, "settings.switchHostsOrAddAYiwoCodeServer"),
     ],
     [
       "policy",
       "shield",
-      t("Run policy", "运行策略"),
-      t(
-        "Review concurrency, idle agents and approvals before saving.",
-        "集中管理并发、空闲回收和审批行为。修改后可先核对影响。",
-      ),
+      msg(t, "settings.runPolicy"),
+      msg(t, "settings.reviewConcurrencyIdleAgentsAndApprovalsBefore"),
     ],
     [
       "members",
       "user",
-      t("Members and audit", "成员与审计"),
-      t(
-        "Manage project access separately from session sharing.",
-        "分别管理项目访问与会话分享。",
-      ),
+      msg(t, "settings.membersAndAudit"),
+      msg(t, "settings.manageProjectAccessSeparatelyFromSessionSharing"),
     ],
     [
       "alerts",
       "bell",
-      t("Notifications", "通知"),
-      t("Choose what needs your attention.", "决定哪些进展需要你留意。"),
+      msg(t, "settings.notifications"),
+      msg(t, "settings.chooseWhatNeedsYourAttention"),
     ],
     [
       "shortcuts",
       "keyboard",
-      t("Shortcuts", "快捷键"),
-      t(
-        "Move between sessions and send messages using the keyboard.",
-        "在工作台中使用键盘切换窗口、定位会话和发送消息。",
-      ),
+      msg(t, "settings.shortcuts"),
+      msg(t, "settings.moveBetweenSessionsAndSendMessagesUsing"),
     ],
     [
       "account",
       "user",
-      t("Account and devices", "账号与设备"),
-      t(
-        "Review your identity, devices and project members.",
-        "查看当前登录身份、设备和项目成员。",
-      ),
+      msg(t, "settings.accountAndDevices"),
+      msg(t, "settings.reviewYourIdentityDevicesAndProjectMembers"),
     ],
   ] as const;
   const [key, , name, desc] =
@@ -174,9 +157,9 @@ export function Settings() {
       <nav>
         <button className="strong" onClick={() => configure("")}>
           <Icon name="back" />
-          {t("Back to workspace", "返回工作台")}
+          {msg(t, "settings.backToWorkspace")}
         </button>
-        <div className="section">{t("Settings", "设置")}</div>
+        <div className="section">{msg(t, "settings.settings")}</div>
         <div className="sections">
           {categories.map(([id, icon, title]) => (
             <div key={id} style={{ display: "contents" }}>
@@ -191,35 +174,29 @@ export function Settings() {
           <p>{desc}</p>
           {key === "general" && (
             <>
-              <h3>{t("Conversation", "对话")}</h3>
+              <h3>{msg(t, "settings.conversation")}</h3>
               <Switch
-                name={t("Enter to send", "Enter 发送消息")}
+                name={msg(t, "settings.enterToSend")}
                 help={
                   v.enter
-                    ? t("Shift + Enter for a new line.", "Shift + Enter 换行。")
-                    : t(
-                        "Enter for a new line, Ctrl / ⌘ + Enter to send.",
-                        "Enter 换行，Ctrl / ⌘ + Enter 发送。",
-                      )
+                    ? msg(t, "settings.shiftEnterForANewLine")
+                    : msg(t, "settings.enterForANewLineCtrlEnter")
                 }
                 on={v.enter}
                 change={(enter) => save({ enter })}
               />
               <Switch
-                name={t("Show execution steps", "显示执行步骤")}
-                help={t(
-                  "Show file operations and test runs in replies.",
-                  "在回答中展示读写文件和测试的过程。",
-                )}
+                name={msg(t, "settings.showExecutionSteps")}
+                help={msg(t, "settings.showFileOperationsAndTestRunsIn")}
                 on={v.trace !== false}
                 change={(trace) => save({ trace })}
               />
               <Pref
-                name={t("Default permissions", "默认权限")}
-                help={t("Applies to new sessions.", "只影响之后新建的会话。")}
+                name={msg(t, "settings.defaultPermissions")}
+                help={msg(t, "settings.appliesToNewSessions")}
               >
                 <select
-                  aria-label={t("Default permissions", "默认权限")}
+                  aria-label={msg(t, "settings.defaultPermissions")}
                   value={v.permission ?? "ask"}
                   onChange={(e) =>
                     save({
@@ -232,20 +209,15 @@ export function Settings() {
                     })
                   }
                 >
-                  <option value="ask">
-                    {t("Ask when needed", "需要时询问")}
-                  </option>
-                  <option value="view">{t("Read only", "只读")}</option>
-                  <option value="plan">{t("Plan", "规划模式")}</option>
+                  <option value="ask">{msg(t, "pane.askWhenNeeded")}</option>
+                  <option value="view">{msg(t, "inspector.readOnly")}</option>
+                  <option value="plan">{msg(t, "pane.plan")}</option>
                 </select>
               </Pref>
-              <h3>{t("Workspace", "工作台")}</h3>
+              <h3>{msg(t, "settings.workspace")}</h3>
               <Switch
-                name={t("Expand project sidebar", "展开项目侧栏")}
-                help={t(
-                  "Keep projects visible on wide screens.",
-                  "宽屏下保留项目和会话列表。",
-                )}
+                name={msg(t, "settings.expandProjectSidebar")}
+                help={msg(t, "settings.keepProjectsVisibleOnWideScreens")}
                 on={v.side !== false}
                 change={(side) => {
                   d.fold(side);
@@ -253,35 +225,38 @@ export function Settings() {
                 }}
               />
               <Pref
-                name={t("Server", "服务器")}
+                name={msg(t, "settings.server")}
                 help={d.serverName + " · " + location.origin}
               >
                 <button onClick={() => configure("servers")} className="border">
-                  {t("Manage connections", "管理连接")}
+                  {msg(t, "settings.manageConnections")}
                   {more}
                 </button>
               </Pref>
               <Pref
-                name={t("Language", "语言")}
-                help={t(
-                  "Use this language for the workbench.",
-                  "选择工作台的显示语言。",
-                )}
+                name={msg(t, "settings.language")}
+                help={msg(t, "settings.useThisLanguageForTheWorkbench")}
               >
                 <select
-                  aria-label={t("Language", "语言")}
-                  value={v.zh ? "zh" : "en"}
-                  onChange={(e) => save({ zh: e.target.value === "zh" })}
+                  aria-label={msg(t, "settings.language")}
+                  value={v.language}
+                  onChange={(e) =>
+                    save({ language: preference(e.target.value) })
+                  }
                 >
-                  <option value="zh">中文</option>
-                  <option value="en">English</option>
+                  <option value="system">{msg(t, "settings.system")}</option>
+                  {languages.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
                 </select>
               </Pref>
             </>
           )}
           {key === "appearance" && (
             <>
-              <h3>{t("Theme", "主题")}</h3>
+              <h3>{msg(t, "settings.theme")}</h3>
               <div className="row">
                 {["light", "dark", "system"].map((theme, i) => (
                   <button
@@ -292,20 +267,20 @@ export function Settings() {
                     <i className={"sample " + ["", "night", "auto"][i]} />
                     {
                       [
-                        t("Light", "浅色"),
-                        t("Dark", "深色"),
-                        t("System", "跟随系统"),
+                        msg(t, "settings.light"),
+                        msg(t, "settings.dark"),
+                        msg(t, "settings.system"),
                       ][i]
                     }
                   </button>
                 ))}
               </div>
               <Pref
-                name={t("Conversation font size", "对话字号")}
-                help={t("Applies to message text only.", "仅调整消息正文。")}
+                name={msg(t, "settings.conversationFontSize")}
+                help={msg(t, "settings.appliesToMessageTextOnly")}
               >
                 <select
-                  aria-label={t("Font size", "对话字号")}
+                  aria-label={msg(t, "settings.fontSize")}
                   value={v.size ?? 15}
                   onChange={(e) => save({ size: Number(e.target.value) })}
                 >
@@ -313,9 +288,9 @@ export function Settings() {
                     <option key={size} value={size}>
                       {
                         [
-                          t("Small", "小"),
-                          t("Default", "默认"),
-                          t("Large", "大"),
+                          msg(t, "settings.small"),
+                          msg(t, "actions.default"),
+                          msg(t, "settings.large"),
                         ][i]
                       }{" "}
                       · {size}px
@@ -325,10 +300,10 @@ export function Settings() {
               </Pref>
               <DisplayPreference />
               <Switch
-                name={t("Reduce motion", "减少动态效果")}
-                help={t(
-                  "Disable transitions and spinning animations.",
-                  "关闭窗口过渡和旋转动画。",
+                name={msg(t, "settings.reduceMotion")}
+                help={msg(
+                  t,
+                  "settings.disableTransitionsAndSpinningAnimations",
                 )}
                 on={!!v.still}
                 change={(still) => save({ still })}
@@ -340,7 +315,7 @@ export function Settings() {
               <Pref name={d.serverName} help={location.origin}>
                 <button className="primary" onClick={add}>
                   <Icon name="plus" />
-                  {t("Add project", "添加项目")}
+                  {msg(t, "settings.addProject")}
                 </button>
               </Pref>
               {catalog.projects.map((p) => (
@@ -350,11 +325,11 @@ export function Settings() {
                   help={<ProjectFolder project={p} />}
                 >
                   <button className="border" onClick={() => d.start(p)}>
-                    {t("New session", "新建会话")}
+                    {msg(t, "pane.newSession")}
                   </button>
                   <Tool
                     icon="more"
-                    label={t("Project options", "项目选项")}
+                    label={msg(t, "settings.projectOptions")}
                     onClick={(e) =>
                       d.menu("project", e.currentTarget, undefined, p)
                     }
@@ -370,26 +345,20 @@ export function Settings() {
           {key === "alerts" && (
             <>
               <Switch
-                name={t("Session completion alerts", "会话完成提醒")}
-                help={t(
-                  "Show an in-app notice when another session finishes.",
-                  "其他窗口完成任务时显示站内提示。",
-                )}
+                name={msg(t, "settings.sessionCompletionAlerts")}
+                help={msg(t, "settings.showAnInAppNoticeWhenAnother")}
                 on={v.notify !== false}
                 change={(notify) => save({ notify })}
               />
               <Pref
-                name={t("System notifications", "系统通知")}
+                name={msg(t, "settings.systemNotifications")}
                 help={
                   d.inbox.mode === "blocked"
-                    ? t(
-                        "Permission unavailable. In-app notifications are still available.",
-                        "无法获取权限，仍可查看站内通知。",
+                    ? msg(
+                        t,
+                        "settings.permissionUnavailableInAppNotificationsAreStill",
                       )
-                    : t(
-                        "Only show a generic update for this tab until reload.",
-                        "仅在本次页面打开期间显示通用提醒。",
-                      )
+                    : msg(t, "settings.onlyShowAGenericUpdateForThis")
                 }
               >
                 <button
@@ -398,57 +367,39 @@ export function Settings() {
                   onClick={d.inbox.toggle}
                 >
                   {d.inbox.mode === "enabled"
-                    ? t("Disable system notifications", "关闭系统通知")
-                    : t("Enable system notifications", "开启系统通知")}
+                    ? msg(t, "settings.disableSystemNotifications")
+                    : msg(t, "settings.enableSystemNotifications")}
                 </button>
               </Pref>
               <Pref
-                name={t("Pending requests", "待处理请求")}
-                help={t(
-                  "Approvals and questions stay until handled.",
-                  "审批和提问会一直保留到处理完毕。",
-                )}
+                name={msg(t, "settings.pendingRequests")}
+                help={msg(t, "settings.approvalsAndQuestionsStayUntilHandled")}
               >
                 <button className="border" onClick={() => d.menu("inbox")}>
-                  {t("Open inbox", "打开收件箱")}
+                  {msg(t, "settings.openInbox")}
                 </button>
               </Pref>
             </>
           )}
           {key === "shortcuts" &&
             [
+              [msg(t, "settings.searchSessionsOrRunCommands"), mod + " K"],
+              [msg(t, "settings.newSessionInThisProject"), "Alt N"],
+              [msg(t, "settings.openProjectDirectory"), "Alt O"],
+              [msg(t, "settings.toggleSidebar"), mod + " B"],
+              [msg(t, "settings.viewChanges"), "Alt D"],
+              [msg(t, "settings.switchModelInConversation"), mod + " Shift M"],
+              [msg(t, "settings.changeAgentInPicker"), mod + " Shift ↑ / ↓"],
+              [msg(t, "pane.openAlongside"), msg(t, "settings.shiftClick")],
+              [msg(t, "settings.switchPaneFocus"), "F6"],
+              [msg(t, "settings.filesCommands"), "@  /"],
+              [msg(t, "pane.sendMessage"), v.enter ? "Enter" : mod + " Enter"],
               [
-                t("Search sessions or run commands", "搜索会话或执行命令"),
-                mod + " K",
-              ],
-              [t("New session in this project", "在当前项目新建会话"), "Alt N"],
-              [t("Open project directory", "打开项目目录"), "Alt O"],
-              [t("Toggle sidebar", "切换侧栏"), mod + " B"],
-              [t("View changes", "打开变更"), "Alt D"],
-              [
-                t("Switch model in conversation", "在对话中切换模型"),
-                mod + " Shift M",
-              ],
-              [
-                t("Change agent in picker", "选择器内切换 Agent"),
-                mod + " Shift ↑ / ↓",
-              ],
-              [
-                t("Open alongside", "并排打开会话"),
-                t("Shift + click", "Shift + 点击会话"),
-              ],
-              [t("Switch pane focus", "切换窗口焦点"), "F6"],
-              [t("Files / commands", "引用文件 / 命令"), "@  /"],
-              [
-                t("Send message", "发送消息"),
-                v.enter ? "Enter" : mod + " Enter",
-              ],
-              [
-                t("Send and start a session", "发送并新建会话"),
+                msg(t, "settings.sendAndStartASession"),
                 v.enter ? mod + " Enter" : "Alt Enter",
               ],
-              [t("New line", "换行"), "Shift Enter"],
-              [t("Back", "返回或取消选择"), "Esc"],
+              [msg(t, "settings.newLine"), "Shift Enter"],
+              [msg(t, "settings.back"), "Esc"],
             ].map(([a, b]) => (
               <Pref key={a} name={a}>
                 <kbd>{b}</kbd>
@@ -460,21 +411,21 @@ export function Settings() {
                 <span className="avatar">{user.username[0]}</span>
               </Pref>
               <Factor />
-              <h3>{t("Signed-in devices", "登录设备")}</h3>
+              <h3>{msg(t, "settings.signedInDevices")}</h3>
               <Administration own />
               <Pref
-                name={t("Members and audit", "项目成员与审计")}
-                help={t(
-                  "Manage project access and review recent actions.",
-                  "管理项目授权和查看记录。",
+                name={msg(t, "settings.membersAndAudit2")}
+                help={msg(
+                  t,
+                  "settings.manageProjectAccessAndReviewRecentActions",
                 )}
               >
                 <button className="border" onClick={() => configure("members")}>
-                  {t("Manage permissions", "管理权限")}
+                  {msg(t, "settings.managePermissions")}
                 </button>
               </Pref>
               <button className="border red mt" onClick={d.logout}>
-                {t("Sign out", "退出登录")}
+                {msg(t, "settings.signOut")}
               </button>
             </>
           )}
@@ -488,53 +439,78 @@ function ProjectFolder({ project }: { project: Target }) {
   const [inspect, show] = useState(false);
   const data = useLoad(
     async (signal) =>
-      inspect ? (await discover(user, project, signal, "codex")).root : null,
+      inspect
+        ? (await workspaces(user, project.id, signal)).find(
+            (w) => w.id === project.workspaceId,
+          )?.root
+        : null,
     project.workspaceId + inspect,
   );
   return inspect ? (
-    (data?.value ?? (data ? t("Directory unavailable", "无法读取目录") : "…"))
+    (data?.value ?? (data ? msg(t, "settings.directoryUnavailable") : "…"))
   ) : (
     <button className="small mute" onClick={() => show(true)}>
-      {t("View directory", "查看目录")}
+      {msg(t, "settings.viewDirectory")}
     </button>
   );
 }
 function Agents() {
+  const [expanded, expand] = useState(false);
   const { catalog, t, menu } = useStudio();
   const [id, set] = useState(""),
     project = catalog.projects.find((p) => p.id === id) ?? catalog.projects[0];
-  return project ? (
+  const look = useLook();
+  return (
     <>
-      {catalog.projects.length > 1 && (
-        <Pref name={t("Project", "项目")}>
-          <select
-            value={project.id}
-            aria-label={t("Project", "项目")}
-            onChange={(e) => set(e.target.value)}
-          >
-            {catalog.projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </Pref>
+      <AgentHub />
+      {project ? (
+        <details
+          className="projectProfiles"
+          open={expanded}
+          onToggle={(e) => expand(e.currentTarget.open)}
+        >
+          <summary>{msg(t, "agents.project")}</summary>
+          {catalog.projects.length > 1 && (
+            <Pref name={msg(t, "pane.project")}>
+              <select
+                value={project.id}
+                aria-label={msg(t, "pane.project")}
+                onChange={(e) => set(e.target.value)}
+              >
+                {catalog.projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </Pref>
+          )}
+          {expanded && (
+            <Defaults
+              key={
+                project.id +
+                (look.value.preferred?.agent ?? look.value.agents?.[0] ?? "")
+              }
+              project={project}
+            />
+          )}
+        </details>
+      ) : (
+        <button className="primary" onClick={() => menu("add")}>
+          {msg(t, "settings.addProject")}
+        </button>
       )}
-      <Defaults key={project.id} project={project} />
     </>
-  ) : (
-    <button className="primary" onClick={() => menu("add")}>
-      {t("Add project", "添加项目")}
-    </button>
   );
 }
 function Defaults({ project }: { project: Target }) {
   const { user, t, starts, serverName, start } = useStudio(),
     look = useLook(),
     pref = look.value.preferred;
-  const [agent, choose] = useState<Provider>(
-      providers.find((p) => p === pref?.agent) ?? "codex",
-    ),
+  const current =
+    providers.find((p) => p === (pref?.agent ?? look.value.agents?.[0])) ??
+    providers[0];
+  const [agent, choose] = useState<Provider>(current),
     [editing, showProfile] = useState<Profile>(),
     [retry, refresh] = useState(0);
   const report = useLoad(
@@ -569,22 +545,18 @@ function Defaults({ project }: { project: Target }) {
   function addProfile() {
     if (!native || !model) return;
     const slot = [1, 2].find((n) => !native.profiles.some((p) => p.slot === n));
-    if (!slot)
-      return toast(t("Both profile slots are in use.", "两个配置位均已使用。"));
+    if (!slot) return toast(msg(t, "settings.bothProfileSlotsAreInUse"));
     showProfile({ ...profileOf(native, model, effort), slot, name: "" });
   }
   return (
     <>
       <Pref
-        name={t("Default agent", "默认 Agent")}
-        help={t(
-          "You can also switch in the workspace.",
-          "工作台内也可以随时切换。",
-        )}
+        name={msg(t, "settings.defaultAgent")}
+        help={msg(t, "settings.youCanAlsoSwitchInTheWorkspace")}
       >
         <select
           value={agent}
-          aria-label={t("Default agent", "默认 Agent")}
+          aria-label={msg(t, "settings.defaultAgent")}
           onChange={(e) => {
             const next = e.target.value as Provider;
             choose(next);
@@ -602,18 +574,18 @@ function Defaults({ project }: { project: Target }) {
         <i className="spin" />
       ) : !model || !native ? (
         <div className="banner">
-          {requested && t("Default unchanged. ", "尚未更改默认 Agent。")}
+          {requested && msg(t, "settings.defaultUnchanged")}
           {reason(native?.status, t, agentNames[agent])}
           <button onClick={() => refresh((n) => n + 1)}>
-            {t("Recheck", "重新检查")}
+            {msg(t, "actions.recheck")}
           </button>
         </div>
       ) : (
         <>
-          <Pref name={t("Default model", "默认模型")} help={agentNames[agent]}>
+          <Pref name={msg(t, "settings.defaultModel")} help={agentNames[agent]}>
             <select
               value={model.id}
-              aria-label={t("Default model", "默认模型")}
+              aria-label={msg(t, "settings.defaultModel")}
               onChange={(e) => {
                 const m = native.models.find((m) => m.id === e.target.value)!;
                 save(m.id, m.defaultEffort);
@@ -625,12 +597,12 @@ function Defaults({ project }: { project: Target }) {
             </select>
           </Pref>
           <Pref
-            name={t("Thinking level", "思考强度")}
-            help={t("Initial setting for new sessions.", "新会话的起始设置。")}
+            name={msg(t, "models.thinkingLevel")}
+            help={msg(t, "settings.initialSettingForNewSessions")}
           >
             <select
               value={effort}
-              aria-label={t("Thinking level", "思考强度")}
+              aria-label={msg(t, "models.thinkingLevel")}
               onChange={(e) => save(model.id, e.target.value)}
             >
               {model.efforts.map((l) => (
@@ -643,18 +615,18 @@ function Defaults({ project }: { project: Target }) {
         </>
       )}
       <div className="between">
-        <h3>{t("Connection profiles", "连接配置")}</h3>
-        {native?.canManage && agent === "codex" && (
+        <h3>{msg(t, "actions.connectionProfiles")}</h3>
+        {native?.canManage && native.profileSlots && (
           <button className="border" onClick={addProfile} disabled={!model}>
             <Icon name="plus" />
-            {t("New profile", "新增配置")}
+            {msg(t, "settings.newProfile")}
           </button>
         )}
       </div>
       <p className="info">
-        {t(
-          "Keep model configurations for separate sessions. Credentials stay on the execution host.",
-          "保留多套模型组合，打开独立会话。登录信息留在执行主机。",
+        {msg(
+          t,
+          "settings.keepModelConfigurationsForSeparateSessionsCredentials",
         )}
       </p>
       {native?.profiles.map((p) => (
@@ -665,10 +637,10 @@ function Defaults({ project }: { project: Target }) {
             agentNames[agent] + " · " + p.model + " · " + level(p.effort, t)
           }
         >
-          {native.canManage && agent === "codex" && (
+          {native.canManage && native.profileSlots && (
             <Tool
               icon="edit"
-              label={t("Edit profile", "编辑配置")}
+              label={msg(t, "settings.editProfile")}
               onClick={() => showProfile(p)}
             />
           )}
@@ -676,16 +648,11 @@ function Defaults({ project }: { project: Target }) {
             className="border"
             onClick={() => {
               if (!available(native, p))
-                return toast(
-                  t("Recheck this profile before use.", "请先核对配置。"),
-                );
+                return toast(msg(t, "settings.recheckThisProfileBeforeUse"));
               const draft = starts.get(project.workspaceId);
               if (draft?.draft || draft?.files.length)
                 return toast(
-                  t(
-                    "Finish the draft in this project before starting with another profile.",
-                    "请先处理当前项目的草稿，再使用其他配置新建会话。",
-                  ),
+                  msg(t, "settings.finishTheDraftInThisProjectBefore"),
                 );
               apply({
                 agent,
@@ -698,11 +665,11 @@ function Defaults({ project }: { project: Target }) {
               start(project);
             }}
           >
-            {t("New session", "新建会话")}
+            {msg(t, "pane.newSession")}
           </button>
         </Pref>
       ))}
-      {editing && native?.canManage && agent === "codex" && (
+      {editing && native?.canManage && native.profileSlots && (
         <ProfileEditor
           initial={editing}
           native={native}
@@ -715,14 +682,14 @@ function Defaults({ project }: { project: Target }) {
       )}
       <h3>
         {serverName}
-        {t(" agents", " 上的 Agent")}
+        {msg(t, "settings.agents")}
       </h3>
       {providers.map((provider) => (
         <HostAgent
           key={provider}
           provider={provider}
           project={project}
-          current={pref?.agent ?? "codex"}
+          current={current}
           activate={(id, effort) => {
             requestDefault(undefined);
             choose(provider);
@@ -795,9 +762,9 @@ function ProfileEditor({
     }
   }
   return (
-    <Popup title={t("Agent profile", "Agent 配置")} close={close} busy={busy}>
+    <Popup title={msg(t, "settings.agentProfile")} close={close} busy={busy}>
       <label>
-        {t("Profile name", "配置名称")}
+        {msg(t, "settings.profileName")}
         <input
           className="field"
           value={item.name}
@@ -813,7 +780,7 @@ function ProfileEditor({
         </select>
       </label>
       <label>
-        {t("Model", "模型")}
+        {msg(t, "models.model")}
         <select
           className="field"
           value={model?.id ?? ""}
@@ -840,7 +807,7 @@ function ProfileEditor({
         </select>
       </label>
       <label>
-        {t("Thinking level", "思考强度")}
+        {msg(t, "models.thinkingLevel")}
         <select
           className="field"
           disabled={locked}
@@ -861,37 +828,25 @@ function ProfileEditor({
           onClick={() => request(false)}
         >
           <Icon name="retry" />
-          {t("Check profile", "探测配置")}
+          {msg(t, "settings.checkProfile")}
         </button>
         <button
           className="primary"
           disabled={locked || !item.name.trim() || !available(native, item)}
           onClick={() => request(true)}
         >
-          {t("Save profile", "保存配置")}
+          {msg(t, "settings.saveProfile")}
         </button>
       </div>
       {result && (
         <div role="status" className="banner">
           {result === "ready"
-            ? t(
-                "Host reports this selection available.",
-                "主机报告该模型和思考强度可用。",
-              )
+            ? msg(t, "settings.hostReportsThisSelectionAvailable")
             : result === "stale"
-              ? t(
-                  "Profile changed. Close to review the latest settings.",
-                  "配置已变化，请关闭后核对最新配置。",
-                )
+              ? msg(t, "settings.profileChangedCloseToReviewTheLatest")
               : result === "unknown"
-                ? t(
-                    "Save unconfirmed. Close to refresh the profiles.",
-                    "无法确认保存结果，请关闭后核对配置。",
-                  )
-                : t(
-                    "Host cannot confirm this selection.",
-                    "主机无法核实此配置。",
-                  )}
+                ? msg(t, "settings.saveUnconfirmedCloseToRefreshTheProfiles")
+                : msg(t, "settings.hostCannotConfirmThisSelection")}
         </div>
       )}
     </Popup>
@@ -929,13 +884,13 @@ function HostAgent({
     >
       {model ? (
         provider === current ? (
-          <span className="green">{t("Default", "当前默认")}</span>
+          <span className="green">{msg(t, "settings.default")}</span>
         ) : (
           <button
             className="border"
             onClick={() => activate(model.id, model.defaultEffort)}
           >
-            {t("Set default", "设为默认")}
+            {msg(t, "settings.setDefault")}
           </button>
         )
       ) : (
@@ -944,7 +899,7 @@ function HostAgent({
           disabled={!result}
           onClick={() => setRetry(retry + 1)}
         >
-          {t("Recheck", "重新检查")}
+          {msg(t, "actions.recheck")}
         </button>
       )}
     </Pref>
@@ -972,7 +927,7 @@ function Servers() {
     const prefs = { ...look.value, servers: next };
     if (!look.save(prefs)) {
       look.choose(prefs);
-      toast(t("Saved for this tab only.", "仅保存在当前标签页。"));
+      toast(msg(t, "settings.savedForThisTabOnly"));
     }
   }
   const current = prior === location.origin;
@@ -981,51 +936,45 @@ function Servers() {
     : url && destination(url, location.href);
   return (
     <>
-      <h3>{t("Current connection", "当前连接")}</h3>
+      <h3>{msg(t, "settings.currentConnection")}</h3>
       <Pref name={d.serverName} help={location.origin + " · " + user.username}>
         <span className="row small">
           {!d.offline && <i className="dot" />}
-          {d.offline ? t("Offline", "离线") : t("Connected", "已连接")}
+          {d.offline
+            ? msg(t, "settings.offline")
+            : msg(t, "settings.connected")}
         </span>
         <button
           className="border"
           onClick={d.offline ? () => void d.refresh() : d.logout}
         >
           {d.offline
-            ? t("Reconnect", "重新连接")
-            : t("Disconnect and sign out", "断开连接并退出")}
+            ? msg(t, "inspector.reconnect")
+            : msg(t, "settings.disconnectAndSignOut")}
         </button>
       </Pref>
       <Pref
-        name={t("Run policy", "服务器运行策略")}
-        help={t(
-          "Concurrency, approvals and restart recovery",
-          "并发与回收、审批超时、重启恢复",
-        )}
+        name={msg(t, "settings.runPolicy2")}
+        help={msg(t, "settings.concurrencyApprovalsAndRestartRecovery")}
       >
         <button className="border" onClick={() => d.configure("policy")}>
-          {t("Manage policy", "管理策略")}
+          {msg(t, "settings.managePolicy")}
           {more}
         </button>
       </Pref>
-      <h3>{t("Saved servers", "已保存的服务器")}</h3>
+      <h3>{msg(t, "settings.savedServers")}</h3>
       {servers.map((item) => (
         <Pref key={item.url} name={item.name || item.url} help={item.url}>
           {item.url === location.origin ? (
-            <span className="green small">{t("In use", "正在使用")}</span>
+            <span className="green small">{msg(t, "inspector.inUse")}</span>
           ) : (
-            <button
-              className="border"
-              onClick={() =>
-                window.open(item.url, "_blank", "noopener,noreferrer")
-              }
-            >
-              {t("Connect", "连接")}
+            <button className="border" onClick={() => connect(item.url, t)}>
+              {msg(t, "settings.connect")}
             </button>
           )}
           <Tool
             icon="edit"
-            label={t("Edit ", "编辑 ") + (item.name || item.url)}
+            label={msg(t, "settings.edit") + (item.name || item.url)}
             onClick={() => select(item.url, item.name)}
           />
         </Pref>
@@ -1033,23 +982,20 @@ function Servers() {
       {url === undefined ? (
         <button className="border mt" onClick={() => select()}>
           <Icon name="plus" />
-          {t("Add server", "添加服务器")}
+          {msg(t, "settings.addServer")}
         </button>
       ) : (
         <div className="banner">
           <b>
             {prior
-              ? t("Edit connection", "编辑连接")
-              : t("Add server", "添加服务器")}
+              ? msg(t, "settings.editConnection")
+              : msg(t, "settings.addServer")}
           </b>
           <p className="info">
-            {t(
-              "Connections open in a separate tab. Your drafts and history stay on this server.",
-              "连接将在新标签页打开。当前服务器的草稿和历史保留在原处。",
-            )}
+            {msg(t, "settings.connectionsOpenInASeparateTabYour")}
           </p>
           <label>
-            {t("Server address", "服务器地址")}
+            {msg(t, "settings.serverAddress")}
             <input
               className="field"
               value={url}
@@ -1060,7 +1006,7 @@ function Servers() {
             />
           </label>
           <label>
-            {t("Display name (optional)", "显示名称（可选）")}
+            {msg(t, "settings.displayNameOptional")}
             <input
               className="field"
               value={name}
@@ -1070,10 +1016,7 @@ function Servers() {
           </label>
           {!!url && !addr && (
             <p role="alert" className="small red">
-              {t(
-                "Enter a different HTTPS server origin or a loopback port, without a path.",
-                "请输入其他 HTTPS 服务地址或本机回环端口，不含路径。",
-              )}
+              {msg(t, "settings.enterADifferentHTTPSServerOriginOr")}
             </p>
           )}
           <div className="actions">
@@ -1085,11 +1028,11 @@ function Servers() {
                   edit(undefined);
                 }}
               >
-                {t("Remove connection", "移除连接")}
+                {msg(t, "settings.removeConnection")}
               </button>
             )}
             <button onClick={() => edit(undefined)}>
-              {t("Cancel", "取消")}
+              {msg(t, "actions.cancel")}
             </button>
             <button
               className="primary"
@@ -1103,19 +1046,16 @@ function Servers() {
                   { url: addr, name: name.trim() },
                 ]);
                 edit(undefined);
-                if (!prior) window.open(addr, "_blank", "noopener,noreferrer");
+                if (!prior) connect(addr, t);
               }}
             >
-              {prior ? t("Save", "保存") : t("Save and connect", "保存并连接")}
+              {prior ? msg(t, "pane.save") : msg(t, "settings.saveAndConnect")}
             </button>
           </div>
         </div>
       )}
       <div className="banner mute">
-        {t(
-          "Switching shows only the selected server’s projects and sessions. Your drafts and history stay on the original server.",
-          "切换连接后，只显示所选服务器的项目和会话。原服务器的草稿和历史保留在原处。",
-        )}
+        {msg(t, "settings.switchingShowsOnlyTheSelectedServerS")}
       </div>
     </>
   );
@@ -1135,7 +1075,7 @@ function Confirm({
 }) {
   const t = useText(),
     [busy, wait] = useState(false),
-    [error, fail] = useState(false);
+    [error, fail] = useState<false | "retry" | "unknown">(false);
   const [ctl] = useState(() => new AbortController());
   useEffect(() => () => ctl.abort(), [ctl]);
   return (
@@ -1148,10 +1088,15 @@ function Confirm({
           e.currentTarget.reset();
           wait(true);
           try {
+            fail(false);
             await act(fields, ctl.signal);
             close();
-          } catch {
-            fail(true);
+          } catch (e) {
+            fail(
+              e instanceof Failure && [400, 401, 403, 422].includes(e.status)
+                ? "retry"
+                : "unknown",
+            );
           } finally {
             wait(false);
           }
@@ -1161,7 +1106,7 @@ function Confirm({
         {proof && (
           <>
             <label>
-              {t("Current password", "当前密码")}
+              {msg(t, "settings.currentPassword")}
               <input
                 type="password"
                 className="field"
@@ -1171,10 +1116,7 @@ function Confirm({
               />
             </label>
             <label>
-              {t(
-                "Verification or recovery code if enabled",
-                "验证码或恢复码（如已启用）",
-              )}
+              {msg(t, "settings.verificationOrRecoveryCodeIfEnabled")}
               <input
                 name="factor"
                 className="field"
@@ -1185,18 +1127,17 @@ function Confirm({
         )}
         {error && (
           <div className="banner red" role="alert">
-            {t(
-              "Could not verify the result. Check current state before retrying.",
-              "无法核实结果，请先核对当前状态。",
-            )}
+            {error === "retry"
+              ? msg(t, "settings.checkTheInputAndVerificationDetailsThen")
+              : msg(t, "settings.couldNotVerifyTheResultCheckCurrent")}
           </div>
         )}
         <div className="actions">
           <button type="button" disabled={busy} onClick={close}>
-            {t("Cancel", "取消")}
+            {msg(t, "actions.cancel")}
           </button>
-          <button disabled={busy || error} className="primary">
-            {t("Confirm", "确认")}
+          <button disabled={busy || error === "unknown"} className="primary">
+            {msg(t, "inspector.confirm")}
           </button>
         </div>
       </form>
@@ -1215,68 +1156,47 @@ function Policy() {
   );
   const view = data?.value;
   const labels = {
-    activeTurns: t("Concurrent turns", "并行轮次"),
-    residentAgents: t("Resident agents", "常驻实例"),
-    idleMinutes: t("Idle timeout (minutes)", "空闲回收"),
-    disconnect: t("On disconnect", "最后一个控制端离开"),
-    disconnectGraceSeconds: t("Grace period (seconds)", "宽限秒数"),
-    approval: t("Pending approvals", "审批策略"),
-    approvalTimeoutMinutes: t("Approval timeout (minutes)", "审批超时"),
-    restart: t("Restart recovery", "重启策略"),
-    history: t("History", "历史保留"),
+    activeTurns: msg(t, "settings.concurrentTurns"),
+    residentAgents: msg(t, "settings.residentAgents"),
+    idleMinutes: msg(t, "settings.idleTimeoutMinutes"),
+    disconnect: msg(t, "settings.onDisconnect"),
+    disconnectGraceSeconds: msg(t, "settings.gracePeriodSeconds"),
+    approval: msg(t, "settings.pendingApprovals"),
+    approvalTimeoutMinutes: msg(t, "settings.approvalTimeoutMinutes"),
+    restart: msg(t, "settings.restartRecovery"),
+    history: msg(t, "settings.history"),
   };
   const choices: Record<string, string> = {
-    continue: t("Continue", "继续运行"),
-    interrupt: t("Interrupt after grace", "宽限期后中断"),
-    wait: t("Wait", "保持等待"),
-    deny: t("Deny on timeout", "超时拒绝"),
-    resumeRecoverable: t("Resume recoverable work", "恢复可恢复的工作"),
-    historyOnly: t("History only", "仅恢复历史"),
-    longTerm: t("Long term", "长期"),
+    continue: msg(t, "settings.continue"),
+    interrupt: msg(t, "settings.interruptAfterGrace"),
+    wait: msg(t, "settings.wait"),
+    deny: msg(t, "settings.denyOnTimeout"),
+    resumeRecoverable: msg(t, "settings.resumeRecoverableWork"),
+    historyOnly: msg(t, "settings.historyOnly"),
+    longTerm: msg(t, "settings.longTerm"),
   };
   const hints = {
-    activeTurns: t("Limit concurrent turns.", "限制同时运行的轮次。"),
-    residentAgents: t(
-      "Limit resident agent instances.",
-      "控制可保留的 Agent 实例数量。",
+    activeTurns: msg(t, "settings.limitConcurrentTurns"),
+    residentAgents: msg(t, "settings.limitResidentAgentInstances"),
+    idleMinutes: msg(t, "settings.releaseAgentsAfterThisManyIdleMinutes"),
+    disconnect: msg(t, "settings.aTurnMayStopAfterTheGrace"),
+    disconnectGraceSeconds: msg(
+      t,
+      "settings.startsWhenTheLastControllerDisconnects",
     ),
-    idleMinutes: t(
-      "Release agents after this many idle minutes.",
-      "空闲达到指定分钟数后释放实例。",
-    ),
-    disconnect: t(
-      "A turn may stop after the grace period.",
-      "宽限期后可能中断当前任务。",
-    ),
-    disconnectGraceSeconds: t(
-      "Starts when the last controller disconnects.",
-      "从最后一个控制端断开开始计时。",
-    ),
-    approval: t(
-      "Timeout applies to new requests only.",
-      "超时拒绝仅影响新发起的审批。",
-    ),
-    approvalTimeoutMinutes: t(
-      "Deny after this many minutes.",
-      "等待达到指定分钟数后自动拒绝。",
-    ),
-    restart: t(
-      "Unknown outcomes still require review.",
-      "结果未知的操作始终需要核对。",
-    ),
-    history: t(
-      "Subject to this service’s storage rules.",
-      "按此服务的存储规则执行。",
-    ),
+    approval: msg(t, "settings.timeoutAppliesToNewRequestsOnly"),
+    approvalTimeoutMinutes: msg(t, "settings.denyAfterThisManyMinutes"),
+    restart: msg(t, "settings.unknownOutcomesStillRequireReview"),
+    history: msg(t, "settings.subjectToThisServiceSStorageRules"),
   };
   if (!view)
     return !data ? (
       <i className="spin" />
     ) : (
       <div className="banner">
-        {t("Check administrator access.", "请核对管理员权限。")}
+        {msg(t, "settings.checkAdministratorAccess")}
         <button onClick={() => refresh((n) => n + 1)}>
-          {t("Retry", "重试")}
+          {msg(t, "pane.retry")}
         </button>
       </div>
     );
@@ -1289,20 +1209,17 @@ function Policy() {
           <p>
             {location.origin} ·{" "}
             <span>
-              {t("Server revision", "服务器版本")} · {view.revision}
+              {msg(t, "settings.serverRevision")} · {view.revision}
             </span>
           </p>
         </div>
         <button className="border" onClick={() => configure("servers")}>
-          {t("Switch connection", "切换连接")}
+          {msg(t, "settings.switchConnection")}
         </button>
       </div>
       {conflict && (
         <div className="banner" role="alert">
-          {t(
-            "Conflict. Review the updated host limits before saving.",
-            "主机限制已变化，请重新核对后再保存。",
-          )}
+          {msg(t, "settings.conflictReviewTheUpdatedHostLimitsBefore")}
         </div>
       )}
       {view.fields.map((f) => {
@@ -1314,28 +1231,31 @@ function Policy() {
         return (
           <Fragment key={key}>
             {key === "activeTurns" ? (
-              <h3>{t("Resources and concurrency", "资源与并发")}</h3>
+              <h3>{msg(t, "settings.resourcesAndConcurrency")}</h3>
             ) : key === "disconnect" ? (
-              <h3>{t("Offline and approvals", "离线与审批")}</h3>
+              <h3>{msg(t, "settings.offlineAndApprovals")}</h3>
             ) : key === "restart" ? (
-              <h3>{t("Restart and history", "重启与历史")}</h3>
+              <h3>{msg(t, "settings.restartAndHistory")}</h3>
             ) : null}
             <Pref
               name={labels[key]}
               help={[
                 hints[key] +
                   ("min" in f.limits
-                    ? t(" Range ", " 范围 ") + f.limits.min + "–" + f.limits.max
+                    ? msg(t, "settings.range") +
+                      f.limits.min +
+                      "–" +
+                      f.limits.max
                     : ""),
                 f.overridden || f.value !== f.effective
-                  ? t("Effective", "生效值") +
+                  ? msg(t, "settings.effective") +
                     " · " +
                     (choices[String(f.effective)] ??
                       String(f.effective ?? f.value))
                   : "",
-                f.overridden ? t("Saved", "已保存") + " · " + f.value : "",
+                f.overridden ? msg(t, "settings.saved") + " · " + f.value : "",
                 "host" in f.limits && f.limits.host !== null
-                  ? t("Host limit", "主机上限") + " " + f.limits.host
+                  ? msg(t, "settings.hostLimit") + " " + f.limits.host
                   : "",
               ]
                 .filter(Boolean)
@@ -1371,7 +1291,7 @@ function Policy() {
                 <Tool
                   icon="retry"
                   label={
-                    t("Reset", "恢复默认") +
+                    msg(t, "settings.reset") +
                     " · " +
                     (choices[String(f.initial)] ?? f.initial)
                   }
@@ -1391,8 +1311,8 @@ function Policy() {
           }}
         >
           {Object.keys(draft).length
-            ? t("Undo edits", "撤销编辑")
-            : t("Refresh", "刷新")}
+            ? msg(t, "settings.undoEdits")
+            : msg(t, "inspector.refresh")}
         </button>
         <button
           className="primary"
@@ -1401,7 +1321,7 @@ function Policy() {
             try {
               const updates = policy.changes(view.fields, draft);
               if (Object.keys(updates).length) review(updates);
-              else toast(t("No changes to save", "没有待保存的更改"));
+              else toast(msg(t, "settings.noChangesToSave"));
             } catch {
               for (const f of view.fields) {
                 if (!("min" in f.limits)) continue;
@@ -1413,25 +1333,25 @@ function Policy() {
                   input.focus();
                   toast(
                     labels[f.key] +
-                      t(" requires an integer in ", " 需填写 ") +
+                      msg(t, "settings.requiresAnIntegerIn") +
                       f.limits.min +
                       "–" +
                       f.limits.max +
-                      t("", " 的整数"),
+                      msg(t, "settings.label"),
                   );
                   return;
                 }
               }
-              toast(t("Check the allowed ranges.", "请核对输入范围。"));
+              toast(msg(t, "settings.checkTheAllowedRanges"));
             }
           }}
         >
-          {t("Review changes", "复核更改")}
+          {msg(t, "settings.reviewChanges")}
         </button>
       </div>
       {preview && (
         <Confirm
-          title={t("Review runtime policy", "复核运行策略")}
+          title={msg(t, "settings.reviewRuntimePolicy")}
           proof
           close={() => review(undefined)}
           act={async (fields, signal) => {
@@ -1455,11 +1375,7 @@ function Policy() {
           }}
         >
           <p>
-            {t(
-              "This change affects all members on ",
-              "此次更改将影响以下主机上的所有成员",
-            )}{" "}
-            {serverName}{" "}
+            {msg(t, "settings.thisChangeAffectsAllMembersOn")} {serverName}{" "}
             {serverName !== location.host && <span>({location.host})</span>}
           </p>
           {view.fields
@@ -1478,7 +1394,7 @@ function Policy() {
                 <small>{hints[f.key]}</small>
                 {["activeTurns", "residentAgents"].includes(f.key) && (
                   <small>
-                    {t("Projected limit", "预计上限")} ·{" "}
+                    {msg(t, "settings.projectedLimit")} ·{" "}
                     {policy.projectedLimit(f, preview[f.key]!)}
                   </small>
                 )}
@@ -1491,13 +1407,17 @@ function Policy() {
 }
 type Directory = Extract<admin.View, { area: "accounts" }>;
 type Account = Directory["items"][number];
-const roleNames = { Admin: "管理员", Member: "成员", Viewer: "查看者" };
+const roleNames = {
+  Admin: "settings.roleNames.Admin",
+  Member: "settings.roleNames.Member",
+  Viewer: "settings.roleNames.Viewer",
+} as const;
 const scopes = {
-  view: "只读",
-  execute: "执行",
-  gitWrite: "写入 Git",
-  executeAndGitWrite: "执行和写入 Git",
-};
+  view: "settings.scopes.view",
+  execute: "settings.scopes.execute",
+  gitWrite: "settings.scopes.gitWrite",
+  executeAndGitWrite: "settings.scopes.executeAndGitWrite",
+} as const;
 function ProjectPermission({
   project,
   accounts,
@@ -1534,7 +1454,7 @@ function ProjectPermission({
   };
   return (
     <Popup
-      title={t("Edit project access", "修改项目权限")}
+      title={msg(t, "settings.editProjectAccess")}
       close={close}
       busy={busy}
     >
@@ -1543,7 +1463,7 @@ function ProjectPermission({
       </p>
       {accounts.length > 1 && (
         <label>
-          {t("Member", "成员")}
+          {msg(t, "settings.member")}
           <select
             className="field"
             value={id}
@@ -1565,16 +1485,13 @@ function ProjectPermission({
         <i className="spin" />
       ) : !data || error ? (
         <div className="banner" role="alert">
-          {t(
-            "Verify the current access before continuing.",
-            "请重新核对当前授权范围。",
-          )}
-          <button onClick={refresh}>{t("Recheck", "重新检查")}</button>
+          {msg(t, "settings.verifyTheCurrentAccessBeforeContinuing")}
+          <button onClick={refresh}>{msg(t, "actions.recheck")}</button>
         </div>
       ) : (
         <>
           <label>
-            {t("Access scope", "授权范围")}
+            {msg(t, "settings.accessScope")}
             <select
               className="field"
               disabled={busy || !account}
@@ -1583,21 +1500,21 @@ function ProjectPermission({
             >
               {admin.scopes.map((v) => (
                 <option value={v} key={v}>
-                  {t(v, scopes[v])}
+                  {msg(t, scopes[v])}
                 </option>
               ))}
-              <option value="">{t("No access", "无访问权限")}</option>
+              <option value="">{msg(t, "settings.noAccess")}</option>
             </select>
           </label>
           <div className="banner">
-            {t(
-              "Execution shares the host environment. Removing project access also withdraws session access in this project.",
-              "允许执行将共享主机工作环境。撤销项目访问会同时撤销该成员在此项目的会话查看权限。",
+            {msg(
+              t,
+              "settings.executionSharesTheHostEnvironmentRemovingProject",
             )}
           </div>
           <div className="actions">
             <button disabled={busy} onClick={close}>
-              {t("Cancel", "取消")}
+              {msg(t, "actions.cancel")}
             </button>
             <button
               className="primary"
@@ -1629,7 +1546,7 @@ function ProjectPermission({
                 }
               }}
             >
-              {t("Apply changes", "确认应用")}
+              {msg(t, "settings.applyChanges")}
             </button>
           </div>
         </>
@@ -1646,33 +1563,40 @@ function Audit() {
     JSON.stringify([cursor, version]),
   );
   const view = result?.value;
+  function label(code: string) {
+    const key = "audit." + code;
+    if (key !== "audit.other" && Object.hasOwn(t.strings, key))
+      return msg(
+        t,
+        key as Exclude<Extract<Message, `audit.${string}`>, "audit.other">,
+      );
+    return msg(t, "audit.other", { code });
+  }
   return (
     <>
-      <h3>{t("Audit log", "审计记录")}</h3>
-      <p className="info">
-        {t("Recent actions on this host.", "仅列出这台主机上的最近操作。")}
-      </p>
+      <h3>{msg(t, "settings.auditLog")}</h3>
+      <p className="info">{msg(t, "settings.recentActionsOnThisHost")}</p>
       {!result ? (
         <i className="spin" />
       ) : view?.area !== "audit" ? (
         <button className="border" onClick={() => retry((n) => n + 1)}>
-          {t("Recheck audit access", "重新核对审计权限")}
+          {msg(t, "settings.recheckAuditAccess")}
         </button>
       ) : (
         <>
           {!view.items.length && (
             <div className="banner mute">
-              {t("No changes recorded", "还没有修改记录")}
+              {msg(t, "settings.noChangesRecorded")}
             </div>
           )}
           {view.items.map((item) => (
             <details key={item.id}>
               <summary>
                 <Pref
-                  name={item.action}
-                  help={item.decision + " · " + item.reason}
+                  name={label(item.action)}
+                  help={label(item.decision) + " · " + label(item.reason)}
                 >
-                  <small>{new Date(item.at).toLocaleString()}</small>
+                  <small>{new Date(item.at).toLocaleString(region(t))}</small>
                 </Pref>
               </summary>
               <pre className="terminal">{JSON.stringify(item, null, 2)}</pre>
@@ -1680,12 +1604,12 @@ function Audit() {
           ))}
           {view.next && (
             <button onClick={() => page(view.next)}>
-              {t("Next", "下一页")}
+              {msg(t, "inspector.next")}
             </button>
           )}
           {cursor && (
             <button onClick={() => page(null)}>
-              {t("First page", "第一页")}
+              {msg(t, "settings.firstPage")}
             </button>
           )}
         </>
@@ -1717,10 +1641,10 @@ function Administration({ own = false }: { own?: boolean }) {
   }
   return (
     <>
-      {!own && <h3>{t("Members and project access", "成员与项目权限")}</h3>}
+      {!own && <h3>{msg(t, "settings.membersAndProjectAccess")}</h3>}
       {!own && query.area === "devices" && (
         <button className="border" onClick={() => go({ area: "accounts" })}>
-          {t("Back to members", "返回成员列表")}
+          {msg(t, "settings.backToMembers")}
         </button>
       )}
       {!view ? (
@@ -1728,7 +1652,7 @@ function Administration({ own = false }: { own?: boolean }) {
           <i className="spin" />
         ) : (
           <button className="border" onClick={() => go(query)}>
-            {t("Check permissions and retry", "核对权限并重试")}
+            {msg(t, "settings.checkPermissionsAndRetry")}
           </button>
         )
       ) : view.area === "accounts" ? (
@@ -1739,20 +1663,18 @@ function Administration({ own = false }: { own?: boolean }) {
               name={account.name}
               help={
                 account.disabled
-                  ? t("Disabled", "已停用")
+                  ? msg(t, "settings.disabled")
                   : account.name === user.username
-                    ? t("Signed in", "当前登录") +
+                    ? msg(t, "settings.signedIn") +
                       " · " +
-                      t(account.role, roleNames[account.role])
-                    : t(account.role, roleNames[account.role]) +
-                      " · " +
-                      location.host
+                      msg(t, roleNames[account.role])
+                    : msg(t, roleNames[account.role]) + " · " + location.host
               }
             >
               <button
                 className="avatar"
                 aria-label={
-                  t("Manage account", "管理账号") + " · " + account.name
+                  msg(t, "settings.manageAccount") + " · " + account.name
                 }
                 onClick={() => manage(account)}
               >
@@ -1761,27 +1683,19 @@ function Administration({ own = false }: { own?: boolean }) {
             </Pref>
           ))}
           <p className="info mt">
-            {t(
-              "Project access and private session sharing are separate. Members must trust each other to share execution.",
-              "项目权限与私有会话的分享范围分别管理。共享执行环境要求成员相互信任。",
-            )}
+            {msg(t, "settings.projectAccessAndPrivateSessionSharingAre")}
           </p>
           {!view.projects.length && (
-            <p className="info">
-              {t("No projects on this host.", "当前主机还没有项目。")}
-            </p>
+            <p className="info">{msg(t, "settings.noProjectsOnThisHost")}</p>
           )}
           {view.projects.map((p) => (
             <Pref
               key={p.id}
               name={p.name}
-              help={t(
-                "Choose a member to review their access.",
-                "可按成员查看授权范围。",
-              )}
+              help={msg(t, "settings.chooseAMemberToReviewTheirAccess")}
             >
               <button className="border" onClick={() => access(p)}>
-                {t("Edit access", "修改权限")}
+                {msg(t, "settings.editAccess")}
               </button>
             </Pref>
           ))}
@@ -1800,9 +1714,9 @@ function Administration({ own = false }: { own?: boolean }) {
           )}
           {selected && (
             <Popup title={selected.name} close={() => manage(undefined)}>
-              <Pref name={t("Role", "角色")} help={selected.id}>
+              <Pref name={msg(t, "settings.role")} help={selected.id}>
                 <select
-                  aria-label={t("Role", "角色")}
+                  aria-label={msg(t, "settings.role")}
                   value={selected.role}
                   disabled={selected.disabled}
                   onChange={(e) => {
@@ -1816,7 +1730,7 @@ function Administration({ own = false }: { own?: boolean }) {
                 >
                   {admin.roles.map((role) => (
                     <option key={role} value={role}>
-                      {t(role, roleNames[role])}
+                      {msg(t, roleNames[role])}
                     </option>
                   ))}
                 </select>
@@ -1826,7 +1740,7 @@ function Administration({ own = false }: { own?: boolean }) {
                   className="border"
                   onClick={() => go({ area: "devices", owner: selected })}
                 >
-                  {t("Devices", "设备")}
+                  {msg(t, "settings.devices")}
                 </button>
                 <button
                   className="red"
@@ -1836,7 +1750,7 @@ function Administration({ own = false }: { own?: boolean }) {
                     review({ action: "disable", account: selected });
                   }}
                 >
-                  {t("Disable", "停用")}
+                  {msg(t, "settings.disable")}
                 </button>
               </div>
             </Popup>
@@ -1845,10 +1759,7 @@ function Administration({ own = false }: { own?: boolean }) {
       ) : view.area === "devices" ? (
         !own && !view.admin ? (
           <div className="banner">
-            {t(
-              "Only administrators can manage members and view audit records.",
-              "仅管理员可以管理成员和查看审计记录。",
-            )}
+            {msg(t, "settings.onlyAdministratorsCanManageMembersAndView")}
           </div>
         ) : (
           <>
@@ -1862,19 +1773,21 @@ function Administration({ own = false }: { own?: boolean }) {
                     (device.kind === "web" ? "Web" : "CLI") +
                     " · " +
                     (device.current
-                      ? t("This device", "当前设备")
+                      ? msg(t, "settings.thisDevice")
                       : device.device.slice(0, 12))
                   }
                   help={
                     device.current
                       ? location.host
-                      : t("Signed in", "登录时间") +
+                      : msg(t, "settings.signedIn2") +
                         " · " +
-                        new Date(device.created).toLocaleString()
+                        new Date(device.created).toLocaleString(region(t))
                   }
                 >
                   {device.current ? (
-                    <span className="green small">{t("Online", "在线")}</span>
+                    <span className="green small">
+                      {msg(t, "settings.online")}
+                    </span>
                   ) : (
                     <button
                       className="border"
@@ -1886,7 +1799,7 @@ function Administration({ own = false }: { own?: boolean }) {
                         })
                       }
                     >
-                      {t("Revoke access", "撤销访问")}
+                      {msg(t, "settings.revokeAccess")}
                     </button>
                   )}
                 </Pref>
@@ -1896,15 +1809,17 @@ function Administration({ own = false }: { own?: boolean }) {
       ) : null}
       {view?.next && (
         <button className="border" onClick={() => page(view.next)}>
-          {t("Next", "下一页")}
+          {msg(t, "inspector.next")}
         </button>
       )}
       {cursor && (
-        <button onClick={() => page(null)}>{t("First page", "第一页")}</button>
+        <button onClick={() => page(null)}>
+          {msg(t, "settings.firstPage")}
+        </button>
       )}
       {plan && (
         <Confirm
-          title={t("Review access change", "核对权限变更")}
+          title={msg(t, "settings.reviewAccessChange")}
           proof={plan.action !== "membership"}
           close={() => review(undefined)}
           act={async (fields, signal) => {
@@ -1923,17 +1838,17 @@ function Administration({ own = false }: { own?: boolean }) {
                   plan.owner?.name ?? user.username,
                   plan.device.kind,
                   plan.device.device,
-                  t("Revoke", "撤销"),
+                  msg(t, "inspector.revoke"),
                 ].join(" · ")
               : plan.account.name +
                 " → " +
                 (plan.action === "role"
                   ? plan.role
                   : plan.action === "disable"
-                    ? t("Disable", "停用")
+                    ? msg(t, "settings.disable")
                     : plan.name +
                       " · " +
-                      (plan.scope ?? t("No access", "无权限")))}
+                      (plan.scope ?? msg(t, "settings.noAccess2")))}
           </p>
         </Confirm>
       )}
@@ -1945,7 +1860,7 @@ function Factor() {
   const [open, show] = useState(false),
     [busy, wait] = useState(false),
     [failed, fail] = useState(false),
-    [pair, set] = useState<{ id: string; secret: string }>();
+    [pair, set] = useState<{ id: string; secret: string; uri: string }>();
   const result = useLoad(
     async (signal) =>
       request("auth/factor", user, undefined, undefined, undefined, signal),
@@ -1964,11 +1879,11 @@ function Factor() {
   }
   return (
     <Pref
-      name={t("Two-factor authentication", "双因素验证")}
+      name={msg(t, "settings.twoFactorAuthentication")}
       help={
         enabled === true
-          ? t("Enabled", "已启用")
-          : t("Authenticator app", "验证器应用")
+          ? msg(t, "settings.enabled")
+          : msg(t, "settings.authenticatorApp")
       }
     >
       <button
@@ -1978,11 +1893,11 @@ function Factor() {
         }
         onClick={() => show(true)}
       >
-        {enabled ? t("Manage", "管理") : t("Set up", "设置")}
+        {enabled ? msg(t, "settings.manage") : msg(t, "settings.setUp")}
       </button>
       {open && (
         <Popup
-          title={t("Account security", "账号安全")}
+          title={msg(t, "settings.accountSecurity")}
           busy={busy}
           close={close}
         >
@@ -2013,12 +1928,9 @@ function Factor() {
                 if (pair) recovery(null);
                 const data = await request("auth/factor", user, body);
                 if (!enabled && !pair) {
-                  const uri = new URL(text(data.provisioningUri));
-                  if (uri.protocol !== "otpauth:" || uri.host !== "totp")
-                    throw Error();
                   set({
                     id: text(data.challengeId),
-                    secret: text(uri.searchParams.get("secret")),
+                    ...authenticator(data.provisioningUri),
                   });
                 } else if (data.state === "loginRequired") {
                   if (enabled) expire();
@@ -2034,9 +1946,9 @@ function Factor() {
                 if (pair) {
                   recovery(undefined);
                   toast(
-                    t(
-                      "Verification failed. Check account security before retrying.",
-                      "验证未完成，请查看账号安全状态后重试。",
+                    msg(
+                      t,
+                      "settings.verificationFailedCheckAccountSecurityBeforeRetrying",
                     ),
                   );
                 } else fail(true);
@@ -2045,17 +1957,18 @@ function Factor() {
               }
             }}
           >
-            <p>
-              {t(
-                "Changing this setting signs out all devices.",
-                "修改此设置会注销所有设备。",
-              )}
-            </p>
+            <p>{msg(t, "settings.changingThisSettingSignsOutAllDevices")}</p>
             {pair ? (
-              <pre className="terminal">{pair.secret}</pre>
+              <>
+                <p>{msg(t, "settings.inYourAuthenticatorAppAddATime")}</p>
+                <a className="accent" rel="noreferrer" href={pair.uri}>
+                  {msg(t, "access.openAuthenticator")}
+                </a>
+                <pre className="terminal">{pair.secret}</pre>
+              </>
             ) : (
               <label>
-                {t("Current password", "当前密码")}
+                {msg(t, "settings.currentPassword")}
                 <input
                   className="field"
                   name="password"
@@ -2067,7 +1980,7 @@ function Factor() {
             )}
             {(pair || enabled === true) && (
               <label>
-                {t("Verification code", "验证码")}
+                {msg(t, "settings.verificationCode")}
                 <input
                   className="field"
                   name="code"
@@ -2078,17 +1991,14 @@ function Factor() {
             )}
             {failed && (
               <p role="alert">
-                {t(
-                  "Check your credentials and try again.",
-                  "请核对身份信息后重试。",
-                )}
+                {msg(t, "settings.checkYourCredentialsAndTryAgain")}
               </p>
             )}
             <div className="actions">
               <button className="primary" disabled={busy}>
                 {enabled
-                  ? t("Disable two-factor authentication", "停用双因素验证")
-                  : t("Continue", "继续")}
+                  ? msg(t, "settings.disableTwoFactorAuthentication")
+                  : msg(t, "settings.continue2")}
               </button>
             </div>
           </form>
@@ -2105,48 +2015,38 @@ function DisplayPreference() {
   const mode = value.thinking,
     open = mode === "fixed" ? !expanded : expanded;
   const status = mode === "status";
-  const agent = providers.find((k) => k === value.preferred?.agent);
-  const content = t(
-    "Thinking content appears here when the agent reports it.",
-    "当 Agent 提供思考正文时，内容会显示在这里。",
+  const agent = providers.find(
+    (k) => k === (value.preferred?.agent ?? value.agents?.[0]),
   );
+  const content = msg(t, "settings.thinkingContentAppearsHereWhenTheAgent");
   const hint =
     mode === "fixed"
-      ? t("Follow new lines, scroll up to pause.", "多行实时更新，上滑可回看。")
+      ? msg(t, "settings.followNewLinesScrollUpToPause")
       : status
-        ? t(
-            "Show status until thinking ends.",
-            "只在回复中提示状态，结束后消失。",
-          )
-        : t(
-            "Preview the latest line and click to expand.",
-            "最新一行随回复滚动，点按可展开。",
-          );
+        ? msg(t, "settings.showStatusUntilThinkingEnds")
+        : msg(t, "settings.previewTheLatestLineAndClickTo");
   useEffect(() => toggle(false), [mode]);
   const heading = (
     <>
       <i className="signal" />
-      <span className="flowState">{t("Thinking", "思考中")}</span>
+      <span className="flowState">{msg(t, "actions.thinking")}</span>
     </>
   );
   return (
     <>
-      <h3>{t("Thinking display", "思考显示")}</h3>
+      <h3>{msg(t, "actions.thinkingDisplay")}</h3>
       <p className="info">
-        {t(
-          "Thinking follows the current answer. This does not change reasoning effort.",
-          "思考跟随当前回复。切换显示方式不改变模型思考强度。",
-        )}
+        {msg(t, "settings.thinkingFollowsTheCurrentAnswerThisDoes")}
       </p>
       <div className="designPanel">
         <ThinkingChoices />
         <div className="previewWell">
           <div className="row agent">
             <Glyph provider={agent ?? "codex"} />
-            <b>{agent ? agentNames[agent] : "Agent"}</b>
+            <b>{agent ? agentNames[agent] : msg(t, "models.agent")}</b>
             <small>
               {value.preferred?.id} &nbsp;·&nbsp;{" "}
-              {t("Style preview", "样式预览")}
+              {msg(t, "settings.stylePreview")}
             </small>
           </div>
           <div id="previewStream">
@@ -2177,15 +2077,12 @@ function DisplayPreference() {
           <span>{hint}</span>
           <button className="border" onClick={() => show(!copy)}>
             <Icon name="spark" />
-            {t("Thinking display details", "查看思考显示说明")}
+            {msg(t, "settings.thinkingDisplayDetails")}
           </button>
         </div>
         {copy && (
           <p className="info">
-            {t(
-              "Only private live signals are displayed. They are not written to drafts.",
-              "仅显示当前会话可见的实时信号，思考正文不写入草稿。",
-            )}
+            {msg(t, "settings.onlyPrivateLiveSignalsAreDisplayedThey")}
           </p>
         )}
       </div>

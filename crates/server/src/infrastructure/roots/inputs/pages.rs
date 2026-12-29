@@ -254,6 +254,9 @@ fn content(
     }
     let mut block = vec![0; 65536];
     let mut page = Vec::with_capacity(limit);
+    let mut first_line = 1;
+    let mut previous_offset = None;
+    let previous_start = offset.saturating_sub(limit as u64);
     let mut carried = 0;
     let mut pos = 0;
     while pos < size {
@@ -271,6 +274,17 @@ fn content(
             Err(_) => return Ok(Page::Binary { size }),
         };
         let skip = offset.saturating_sub(pos).min(count as u64) as usize;
+        // Count each input byte once even when an incomplete UTF-8 sequence
+        // crosses a read boundary. Previous pages must begin at a scalar.
+        let prefix = &bytes[carried..carried + skip];
+        first_line += prefix.iter().filter(|&&b| b == b'\n').count() as u64;
+        if previous_offset.is_none() && pos + skip as u64 > previous_start {
+            let from = previous_start.saturating_sub(pos) as usize;
+            previous_offset = prefix[from..]
+                .iter()
+                .position(|b| b & 0xc0 != 0x80)
+                .map(|i| pos + (from + i) as u64);
+        }
         let take = (limit - page.len()).min(count - skip);
         page.extend_from_slice(&bytes[carried + skip..carried + skip + take]);
         block.copy_within(valid..end, 0);
@@ -287,7 +301,13 @@ fn content(
         page.truncate(error.valid_up_to());
     }
     let text = String::from_utf8(page).map_err(|_| invalid())?;
-    Ok(Page::Text { size, offset, text })
+    Ok(Page::Text {
+        size,
+        offset,
+        text,
+        first_line,
+        previous_offset,
+    })
 }
 
 #[cfg(test)]
@@ -316,6 +336,19 @@ mod tests {
             let result = workspace.tree(&node, "", Listing::Search { remaining }, budget);
             assert!(matches!(result,Err(e) if e.kind()==io::ErrorKind::InvalidInput));
         }
+    }
+
+    #[test]
+    fn text_page_reports_absolute_lines_and_aligned_previous_offset() {
+        let mut text = "a\n文z\nw".as_bytes();
+        let budget = Budget {
+            start: Instant::now(),
+            cancelled: &|| false,
+        };
+        let page = content(&mut text, 8, 7, 4, budget).unwrap();
+        assert!(
+            matches!(page,Page::Text {first_line:3,previous_offset:Some(5),text,..} if text=="w")
+        );
     }
 
     #[test]

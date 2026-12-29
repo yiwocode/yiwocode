@@ -216,6 +216,23 @@ def compete(case, repo, git, web, trace, winner):
                 case.pipe("git-preview", dict(scope, plan=bad), status=2)
             case.assertTrue(snapshot() == before)
             reject_both(action, lambda: selected.write_bytes(b"approved\n"))
+        if action == "unstage" and winner == "cli":
+            # The member's successful CLI stage cannot grant Web ownership.
+            before, prior = snapshot(), attempts()
+            indexed = git("ls-files", "--stage", "-z", raw=True)
+            web.call("git-protected")
+            case.assertTrue(snapshot() == before and attempts() == prior)
+            # The fixture withdraws its own change. Establish a Web receipt
+            # before racing both clients on the same unstage preview.
+            git("restore", "--staged", "--", "file")
+            trace.clear()
+            web.call("git-preview", "stage")
+            effect = web.call("git-confirm", "drop")
+            case.assertTrue(trace == [] and attempts() ==
+                            {**prior, effect: ("first", "stage", "completed", None)})
+            restored = snapshot()
+            case.assertTrue(restored[:3] == before[:3] and restored[4] == before[4])
+            case.assertEqual(git("ls-files", "--stage", "-z", raw=True), indexed)
         if action == "commit":
             git("restore", "--staged", "--", "kept")
             git("add", "file")
@@ -248,5 +265,5 @@ def compete(case, repo, git, web, trace, winner):
             if winner == "cli":
                 case.membership(case.project, "member", "view", 3, "revoke")
                 case.pipe("git-receipt", dict(scope, requestId=draft["requestId"]), status=3)
-    case.assertEqual(len(attempts()), 5)
+    case.assertEqual(len(attempts()), 6 if winner == "cli" else 5)
     case.assertEqual(len(trace), 1 if winner == "web" else 4)

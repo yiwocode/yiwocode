@@ -158,11 +158,7 @@ impl Report {
             }
             Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::PermissionMode(
                 ref mode,
-            )) if matches!(self.scope.provider, Provider::Agy | Provider::Grok)
-                && mode == "plan" =>
-            {
-                "permission.mode"
-            }
+            )) if self.scope.provider.plan_input() && mode == "plan" => "permission.mode",
             Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::OutputFields(
                 ref fields,
             )) if matches!(self.scope.provider, Provider::Agy | Provider::Grok)
@@ -1267,11 +1263,7 @@ impl Scope {
             client: Offer::support(&implemented, &[]),
         };
         let catalog = sources.catalog(origin);
-        let literal = matches!(
-            self.provider,
-            Provider::Pi | Provider::Claude | Provider::Codex
-        ) && ready
-            && text;
+        let literal = self.provider.literal_input() && ready && text;
         Report {
             agy_role: if self.provider == Provider::Agy
                 && self.profile_revision != 1

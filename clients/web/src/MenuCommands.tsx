@@ -1,5 +1,7 @@
-import type { Availability } from "./Capabilities";
-import type { Provider } from "./native";
+import { msg } from "./i18n";
+import { reason, type Availability } from "./Capabilities";
+import { level } from "./Models";
+import { agentNames, type Provider } from "./native";
 import {
   choices,
   piCommands,
@@ -18,25 +20,42 @@ import { matchesResource } from "./promptResource";
 import { useText } from "./UI";
 import type { Conversation } from "./useConversation";
 
-export function offered(agent: Provider, live?: Availability) {
-  const names = new Set(["new", "model", "files", "diff", "settings"]);
+// Older reports describe the command surface and fork semantics in the tree.
+export function syntax(live?: Availability) {
+  const report = live?.report;
+  return (
+    report?.composer?.syntax ??
+    (report?.tree || report?.resources?.length
+      ? "tree"
+      : codexCommands.some((c) => live?.has(c.feature))
+        ? "codex"
+        : undefined)
+  );
+}
+export function forkBeforeUser(live?: Availability) {
+  return (
+    live?.report?.composer?.forkBeforeUser ??
+    live?.report?.tree?.nodes.some((n) => n.canFork)
+  );
+}
+
+export function offered(agent: Provider | undefined, live?: Availability) {
+  const names = new Set(["new", "files", "diff", "settings"]);
+  if (agent) names.add("model");
   if (!live) return names;
   names.add("status");
   const { report, has } = live;
   if (!report || report.status !== "ready" || report.state !== "idle")
     return names;
-  const pi = agent === "pi" || agent === "rpi";
-  const claude = agent === "claude" && report.claude?.resumed;
-  if (pi && report.tree && has("session.clone")) names.add("clone");
+  const claude = report.claude?.resumed;
+  if (report.tree && has("session.clone")) names.add("clone");
   if (
     has("session.fork") &&
-    (agent === "codex" ||
-      agent === "grok" ||
-      claude ||
-      (pi &&
-        report.tree?.nodes.some((n) =>
-          agent === "rpi" ? n.canFork : n.kind === "assistant",
-        )))
+    (!report.claude || claude) &&
+    (!report.tree ||
+      report.tree.nodes.some((n) =>
+        forkBeforeUser(live) ? n.canFork : n.kind === "assistant",
+      ))
   ) {
     names.add("fork");
     if (
@@ -47,9 +66,8 @@ export function offered(agent: Provider, live?: Availability) {
       names.add("clear");
   }
   if (has("session.compact.start")) names.add("compact");
-  if ((agent === "pi" || agent === "codex") && has("agent.delegate"))
-    names.add("subagent");
-  if (agent === "pi" || agent === "rpi") {
+  if (has("agent.delegate")) names.add("subagent");
+  if (syntax(live) === "tree") {
     for (const item of piCommands) {
       if (
         !has(item.feature) ||
@@ -61,18 +79,16 @@ export function offered(agent: Provider, live?: Availability) {
       names.add(item.name);
     }
   }
-  if (agent === "codex") {
+  if (syntax(live) === "codex") {
     for (const item of codexCommands)
       if (has(item.feature)) names.add(item.name);
   }
-  if (agent === "grok" || agent === "agy") {
-    if (has("permission.mode")) names.add("mode");
-    if (has("output.structured")) names.add("json");
-    if (agent === "grok" && has("tools.select")) names.add("tools");
-    if (agent === "grok" && has("prompt.append")) names.add("append");
-  }
+  if (has("permission.mode")) names.add("mode");
+  if (has("output.structured")) names.add("json");
+  if (has("tools.select")) names.add("tools");
+  if (has("prompt.append")) names.add("append");
   const info = report.claude;
-  if (agent === "claude" && info) {
+  if (info) {
     for (const { name, feature } of inspections)
       if (
         name === "history" || name === "records"
@@ -98,7 +114,7 @@ export function offered(agent: Provider, live?: Availability) {
   return names;
 }
 export function nativeAction(
-  agent: Provider,
+  agent: Provider | undefined,
   draft: string,
   live: Availability,
 ): Action | undefined {
@@ -115,7 +131,7 @@ export function nativeAction(
       type: "turn.start",
       payload: { ...content(draft), overrides: { subagent: true } },
     };
-  if (agent === "codex") {
+  if (syntax(live) === "codex") {
     const command = codexArgument(raw);
     if (command && live.has(command.feature))
       return {
@@ -124,7 +140,7 @@ export function nativeAction(
           content: [{ type: "native_command", name: "codex", argument: raw }],
         },
       };
-  } else if (agent === "pi" || agent === "rpi") {
+  } else if (syntax(live) === "tree") {
     const r = live.report?.resources?.find((v) => matchesResource(v, draft));
     if (r)
       return {
@@ -133,7 +149,8 @@ export function nativeAction(
       };
     const part = piPart(name, draft);
     if (part) return { type: "turn.start", payload: { content: [part] } };
-  } else if (["claude", "agy", "grok"].includes(agent)) {
+  }
+  {
     if (textOnlyCommand(draft) && draft.includes("@")) return;
     const info = live.report?.claude;
     const result = turn(
@@ -152,6 +169,36 @@ export function nativeAction(
       };
   }
 }
+export function Defaults({ live }: { live: Availability }) {
+  const t = useText(),
+    defaults = live.report?.defaults;
+  if (!defaults) return null;
+  const mode = (value: string) =>
+    value === "all"
+      ? msg(t, "menucommands.all")
+      : msg(t, "menucommands.oneAtATime");
+  const on = (v: boolean) =>
+    v ? msg(t, "menucommands.on") : msg(t, "menucommands.off");
+  return (
+    <div className="inspectBlock">
+      <h3>{msg(t, "menucommands.nextTurnDefaults")}</h3>
+      <p>
+        {msg(t, "menucommands.retry")} · {on(defaults.retry)} ·{" "}
+        {msg(t, "menucommands.autoCompact")} · {on(defaults.autoCompact)}
+      </p>
+      <p>
+        {msg(t, "menucommands.steer")} · {mode(defaults.steer)} ·{" "}
+        {msg(t, "menucommands.followUp")} · {mode(defaults.followUp)}
+      </p>
+      {defaults.hostTools && (
+        <p>
+          {msg(t, "menucommands.hostTools")} ·{" "}
+          {defaults.hostTools.join(", ") || msg(t, "menucommands.none")}
+        </p>
+      )}
+    </div>
+  );
+}
 export function RunDetails({
   live,
   c,
@@ -165,7 +212,7 @@ export function RunDetails({
   if (!report)
     return (
       <button onClick={live.refresh}>
-        {t("Recheck capabilities", "重新核对会话能力")}
+        {msg(t, "menucommands.recheckCapabilities")}
       </button>
     );
   const rows = [
@@ -174,15 +221,23 @@ export function RunDetails({
   ];
   return (
     <>
-      <h3>{t("Agent and model", "Agent 与模型")}</h3>
+      <Defaults live={live} />
+      <h3>{msg(t, "menucommands.agentAndModel")}</h3>
       <div className="card">
         {c.state.native?.host} · {c.state.native?.root}
         <p>
-          {model} · {c.state.native?.effort} · {report.status}
+          {model} · {level(c.state.native?.effort ?? "", t)} ·{" "}
+          {reason(
+            report.status,
+            t,
+            c.state.native ? agentNames[c.state.native.provider] : undefined,
+            undefined,
+            report.agyRole?.state,
+          )}
         </p>
-        {report.agyRole && (
+        {report.agyRole?.name && (
           <small>
-            {report.agyRole.name} · {report.agyRole.state}
+            {msg(t, "settings.role")} · {report.agyRole.name}
           </small>
         )}
         {report.grokContext && (
@@ -200,6 +255,7 @@ export function RunDetails({
       </div>
       {report.resources?.map((r) => (
         <button
+          disabled={c.readOnly}
           key={r.revision + r.name}
           className="option"
           onClick={() => {
@@ -212,17 +268,21 @@ export function RunDetails({
       ))}
       <details>
         <summary>
-          {t("Capabilities", "会话能力")} · {report.version}
+          {msg(t, "menucommands.capabilities")} · {report.version}
         </summary>
         {[...report.features].map(([name, value]) => (
           <div key={name} className="between small">
             <bdi>{name}</bdi>
-            {value.effective}
+            {value.effective === "available"
+              ? msg(t, "inspector.available")
+              : value.effective === "unknown"
+                ? msg(t, "menucommands.unknown")
+                : msg(t, "menucommands.unavailable")}
           </div>
         ))}
       </details>
       <button className="border" onClick={live.refresh}>
-        {t("Recheck", "重新检查")}
+        {msg(t, "actions.recheck")}
       </button>
     </>
   );

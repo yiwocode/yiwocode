@@ -1,3 +1,4 @@
+import { msg, type Copy, protocolHint } from "./i18n";
 import shortcuts from "../../../crates/protocol/src/native/shortcuts.json";
 import { builtins } from "./claudeBuiltins";
 import { guide } from "./claudeGuide";
@@ -5,7 +6,6 @@ import { settings } from "./claudeSettings";
 import { fetchPage, skills, styles, validMcp } from "./structured";
 import { record, text } from "./api";
 import { check, nativeModel } from "./sessions";
-import type { Copy } from "./Access";
 
 function count(value: unknown, maximum: number) {
   check(
@@ -143,54 +143,55 @@ export function claudeRows(
     ...listingRows(data.listing, t, data.sources),
     [
       "model",
-      model + " · " + t("Session effort", "会话推理强度") + " " + data.level,
+      model + " · " + msg(t, "claudesession.sessionEffort") + " " + data.level,
     ],
     [
       "context",
       (data.pending
-        ? t("Branch prepared · send to save", "分支已准备 · 发送后保存")
+        ? msg(t, "claudesession.branchPreparedSendToSave")
         : data.resumed
-          ? t("Resumed", "已恢复")
-          : t("New session", "新会话")) +
+          ? msg(t, "claudesession.resumed")
+          : msg(t, "pane.newSession2")) +
         " · " +
         (data.used === undefined
-          ? t("Use /context for token counts", "输入 /context 查看令牌数")
+          ? msg(t, "claudesession.useContextForTokenCounts")
           : data.used + " / " + data.limit + " tokens"),
     ],
     [
       "context",
       data.used === undefined
-        ? t(
-            "Claude Code counts tokens at the configured endpoint.",
-            "Claude Code 通过已配置的节点统计令牌。",
-          )
-        : t("Auto-compact", "自动压缩") +
+        ? msg(t, "claudesession.claudeCodeCountsTokensAtTheConfigured")
+        : msg(t, "claudesession.autoCompact") +
           " · " +
-          (data.auto ? t("On", "开") : t("Off", "关")),
+          (data.auto
+            ? msg(t, "claudesession.on")
+            : msg(t, "claudesession.off")),
     ],
     [
       "agents",
-      t("Reported by Claude Code", "Claude Code 报告") +
+      msg(t, "claudesession.reportedByClaudeCode") +
         " · " +
         (data.agents.join(", ") || "0"),
     ],
     [
       "mcp",
-      t("Servers in this connection", "当前连接的服务数") +
-        " · " +
-        data.servers,
+      msg(t, "claudesession.serversInThisConnection") + " · " + data.servers,
     ],
     [
       "config",
-      t("Style", "风格") + " · " + data.style + " · " + data.styles.join(", "),
+      msg(t, "claudesession.style") +
+        " · " +
+        data.style +
+        " · " +
+        data.styles.join(", "),
     ],
     ...(
       [
-        ["policySettings", t("Managed policy", "托管策略")],
-        ["flagSettings", t("Launch", "本次启动")],
-        ["localSettings", t("Project local", "项目本地")],
-        ["projectSettings", t("Project", "项目")],
-        ["userSettings", t("User", "用户")],
+        ["policySettings", msg(t, "claudesession.managedPolicy")],
+        ["flagSettings", msg(t, "claudesession.launch")],
+        ["localSettings", msg(t, "claudesession.projectLocal")],
+        ["projectSettings", msg(t, "pane.project")],
+        ["userSettings", msg(t, "claudesession.user")],
       ] as const
     ).map(
       ([name, title]) =>
@@ -201,34 +202,22 @@ export function claudeRows(
             name +
             " · " +
             (data.sources.includes(name)
-              ? t("reported", "已报告")
-              : t("not reported", "未报告")),
+              ? msg(t, "claudesession.reported")
+              : msg(t, "claudesession.notReported")),
         ] as const,
     ),
     [
       "config",
-      t(
-        "/language and /style apply once. Manage persistent settings on the host. Restricted mode can ignore them.",
-        "/language 和 /style 只作用于本轮。持久设置由主机管理，受限模式可能忽略。",
-      ),
+      msg(t, "claudesession.languageAndStyleApplyOnceManagePersistent"),
     ],
     [
       "config",
-      t("Native text commands", "原生文本命令") + " · " + data.commands,
+      msg(t, "claudesession.nativeTextCommands") + " · " + data.commands,
     ],
-    [
-      "config",
-      t(
-        "Restricted mode. Use /host to check sign-in and /model to check the model.",
-        "受限模式。用 /host 核对登录方式，用 /model 查看模型。",
-      ),
-    ],
+    ["config", msg(t, "claudesession.restrictedModeUseHostToCheckSign")],
     [
       "plugins",
-      t(
-        "Refresh plugins and check workspace manifests when enabled by the host.",
-        "刷新插件，主机启用时检查工作区清单。",
-      ),
+      msg(t, "claudesession.refreshPluginsAndCheckWorkspaceManifestsWhen"),
     ],
   ] as const;
   const shown = rows.filter(
@@ -243,10 +232,7 @@ export function claudeRows(
   ) {
     shown.unshift([
       "config",
-      t(
-        "File check unavailable · Check the files and SDK on the host, then retry.",
-        "文件检查不可用 · 请在主机检查文件和 SDK 后重试。",
-      ),
+      msg(t, "claudesession.fileCheckUnavailableCheckTheFilesAnd"),
     ]);
   }
   return shown;
@@ -549,273 +535,142 @@ function listingRows(
   const add = (s: string) => rows.push([data.kind, s]);
   switch (data.kind) {
     case "config":
-      add(t("Inspection only · Values hidden", "本次检查 · 已隐藏设置值"));
+      add(msg(t, "claudesession.inspectionOnlyValuesHidden"));
       data.groups.forEach(({ fields, hidden }, i) => {
-        const source = i ? sources[i - 1] : t("Effective", "生效");
+        const source = i ? sources[i - 1] : msg(t, "claudesession.effective");
         add(
           source +
-            t(" · Fields ", " · 字段数 ") +
+            msg(t, "claudesession.fields") +
             fields.length +
-            t(" · Omitted ", " · 已省略 ") +
+            msg(t, "claudesession.omitted") +
             hidden,
         );
         for (const field of fields) add(source + " · " + field);
       });
       if (data.layers?.state === "read") {
         const layers = data.layers;
-        add(
-          t(
-            "SDK file preview · Separate from active CLI permissions",
-            "SDK 文件预览 · 与运行中的 CLI 权限分开显示",
-          ),
-        );
+        add(msg(t, "claudesession.sdkFilePreviewSeparateFromActiveCLI"));
         add(
           layers.filtered
-            ? t(
-                "Escalating default mode filtered",
-                "已过滤会放宽权限的默认模式",
-              )
-            : t("No default mode filtered", "默认模式未被过滤"),
+            ? msg(t, "claudesession.escalatingDefaultModeFiltered")
+            : msg(t, "claudesession.noDefaultModeFiltered"),
         );
         add(
           layers.denied
-            ? t(
-                "Model name matches a denial · Check host policy",
-                "模型名匹配禁止规则 · 请核对主机策略",
-              )
-            : t(
-                "No model name match · Access unconfirmed",
-                "模型名未匹配禁止规则 · 未确认访问权限",
-              ),
+            ? msg(t, "claudesession.modelNameMatchesADenialCheckHost")
+            : msg(t, "claudesession.noModelNameMatchAccessUnconfirmed"),
         );
-        add(t("Model check warnings · ", "模型检查警告 · ") + layers.warnings);
+        add(msg(t, "claudesession.modelCheckWarnings") + layers.warnings);
         const labels = [
-          t("User", "用户"),
-          t("Project", "项目"),
-          t("Local", "项目本地"),
-          t("Managed", "托管"),
-          t("Merged", "合并"),
+          msg(t, "claudesession.user"),
+          msg(t, "pane.project"),
+          msg(t, "claudesession.local"),
+          msg(t, "claudesession.managed"),
+          msg(t, "claudesession.merged"),
         ];
         [...layers.groups, layers.effective].forEach((group, i) => {
           const source = "SDK " + labels[i];
           if (group === null) {
-            add(source + t(" · File absent", " · 文件不存在"));
+            add(source + msg(t, "claudesession.fileAbsent"));
             return;
           }
           add(
             source +
-              t(" · Fields ", " · 字段数 ") +
+              msg(t, "claudesession.fields") +
               group.fields.length +
-              t(" · Omitted ", " · 已省略 ") +
+              msg(t, "claudesession.omitted") +
               group.hidden,
           );
           for (const field of group.fields) add(source + " · " + field);
           for (const field of layers.notReturned?.[i] ?? [])
             add(
-              source +
-                t(
-                  " · Not returned under this name · ",
-                  " · 未按此名称返回 · ",
-                ) +
-                field,
+              source + msg(t, "claudesession.notReturnedUnderThisName") + field,
             );
         });
         if (layers.notReturned?.some((fields) => fields.length))
-          add(
-            t(
-              "Check aliases and source restrictions on the host. Recheck after changes.",
-              "请在主机核对别名和来源限制，更改后复查。",
-            ),
-          );
+          add(msg(t, "claudesession.checkAliasesAndSourceRestrictionsOnThe"));
       }
       break;
     case "records":
+      add(msg(t, "claudesession.importVerifiedInMemoryNoSavedCopy"));
       add(
-        t(
-          "Import verified in memory · No saved copy",
-          "内存导入核对通过，未保存副本",
-        ),
-      );
-      add(
-        t("Conversation records ", "主会话记录 ") +
+        msg(t, "claudesession.conversationRecords") +
           data.messages +
-          t(" · Subagents ", " · 子代理 ") +
+          msg(t, "claudesession.subagents") +
           data.agents,
       );
       add(
-        t("Subagent records ", "子代理记录 ") +
+        msg(t, "claudesession.subagentRecords") +
           data.children +
-          t(" · Text replies ", " · 文字回复 ") +
+          msg(t, "claudesession.textReplies") +
           data.replies,
       );
       if (data.branchPreview === "verified")
-        add(
-          t(
-            "Full and first-message copies verified and discarded in memory",
-            "完整副本和首条消息副本均已在内存中核对并清除",
-          ),
-        );
+        add(msg(t, "claudesession.fullAndFirstMessageCopiesVerifiedAnd"));
       if (data.branchPreview === "unavailable")
-        add(
-          t(
-            "Branch preview unavailable. Check the SDK and history on the host, then retry.",
-            "无法预览分支。请在主机核对 SDK 和历史后重试。",
-          ),
-        );
+        add(msg(t, "claudesession.branchPreviewUnavailableCheckTheSDKAnd"));
       return rows;
     case "recordsUnavailable":
       return [
-        [
-          "records",
-          t(
-            "Check the SDK, history size and files on the host, then retry.",
-            "请在主机核对 SDK、历史大小和文件后重试。",
-          ),
-        ],
+        ["records", msg(t, "claudesession.checkTheSDKHistorySizeAndFiles")],
       ];
     case "history":
-      add(data.archived ? t("Archived", "已归档") : t("Active", "未归档"));
       add(
-        t("User records ", "用户记录 ") +
+        data.archived
+          ? msg(t, "studio.archived")
+          : msg(t, "claudesession.active"),
+      );
+      add(
+        msg(t, "claudesession.userRecords") +
           data.users +
-          t(" · Assistant records ", " · 助手记录 ") +
+          msg(t, "claudesession.assistantRecords") +
           data.assistants,
       );
-      add(t("Subagent histories ", "子代理历史 ") + data.agents);
-      add(
-        t(
-          "/records verifies copies in memory without saving them",
-          "/records 在内存中核对副本，不保存副本",
-        ),
-      );
+      add(msg(t, "claudesession.subagentHistories") + data.agents);
+      add(msg(t, "claudesession.recordsVerifiesCopiesInMemoryWithoutSaving"));
       if (data.tagged !== undefined) {
-        add(
-          t(
-            "/native-title title to rename via SDK",
-            "/native-title 标题 通过 SDK 更改原生历史标题",
-          ),
-        );
+        add(msg(t, "claudesession.nativeTitleTitleToRenameViaSDK"));
         add(
           data.archived
-            ? t("/native-unarchive to reopen", "/native-unarchive 取消原生归档")
-            : t(
-                "/native-archive marks this history until the next message",
-                "/native-archive 归档原生历史，发消息后自动取消",
-              ),
+            ? msg(t, "claudesession.nativeUnarchiveToReopen")
+            : msg(t, "claudesession.nativeArchiveMarksThisHistoryUntilThe"),
         );
         add(
           data.tagged
-            ? t(
-                "Tagged · /native-untag to remove",
-                "已有标签 · /native-untag 清除",
-              )
-            : t(
-                "No tag · /native-tag label to add",
-                "无标签 · /native-tag 标签名 添加",
-              ),
+            ? msg(t, "claudesession.taggedNativeUntagToRemove")
+            : msg(t, "claudesession.noTagNativeTagLabelToAdd"),
         );
       }
       return rows;
     case "historyUnavailable":
       return [
-        [
-          "history",
-          t(
-            "Check SDK and the bound history on the host, then retry.",
-            "请在主机核对 SDK 和绑定的历史后重试。",
-          ),
-        ],
+        ["history", msg(t, "claudesession.checkSDKAndTheBoundHistoryOn")],
       ];
     case "cost":
       add(
-        t("Native estimate USD ", "原生估算 USD ") +
+        msg(t, "claudesession.nativeEstimateUSD") +
           data.usd +
-          t(" · May exclude earlier processes", " · 可能不含先前进程"),
+          msg(t, "claudesession.mayExcludeEarlierProcesses"),
       );
       if (data.uncertain)
-        add(
-          t(
-            "Unknown model pricing · Estimate may be inaccurate",
-            "模型定价未知 · 估算可能不准",
-          ),
-        );
+        add(msg(t, "claudesession.unknownModelPricingEstimateMayBeInaccurate"));
       break;
     case "cli":
       if (data.state === "disabled")
-        add(
-          t(
-            "Disabled · Ask the host to enable offline SDK checks",
-            "未开启 · 请主机管理员开启离线 SDK 检查",
-          ),
-        );
+        add(msg(t, "claudesession.disabledAskTheHostToEnableOffline"));
       else if (data.state === "unavailable")
-        add(
-          t(
-            "Unavailable · Check CLI, SDK and Linux isolation, then recheck",
-            "未能核实 · 核对 CLI、SDK 和 Linux 隔离环境后重查",
-          ),
-        );
+        add(msg(t, "claudesession.unavailableCheckCLISDKAndLinuxIsolation"));
       else {
-        add(
-          t(
-            "Claude Code · Offline samples only · No host changes",
-            "Claude Code · 仅检查离线样例 · 未改动主机",
-          ),
-        );
-        add(
-          t(
-            "auth status · Temporary account signed out · agents list empty",
-            "auth status · 临时环境未登录 · agents 列表为空",
-          ),
-        );
-        add(
-          t(
-            "auto-mode config matches defaults in this blank profile",
-            "空白配置中 auto-mode config 与 defaults 一致",
-          ),
-        );
-        add(
-          t(
-            "mcp add · Local test connected · Duplicate refused",
-            "mcp add · 本地样例已连接 · 拒绝重复添加",
-          ),
-        );
-        add(
-          t(
-            "mcp add-json · Project pending approval · User trust needed",
-            "mcp add-json · 项目等待审批 · 用户配置需信任目录",
-          ),
-        );
-        add(
-          t(
-            "mcp get and list checked · mcp remove verified for all three",
-            "已核对 mcp get 和 list · 三种作用域均核实 mcp remove",
-          ),
-        );
-        add(
-          t(
-            "Local marketplace added, listed and refreshed",
-            "本地 marketplace 已添加、列出并刷新",
-          ),
-        );
-        add(
-          t(
-            "Plugin installed · Details read · Disabled and re-enabled",
-            "样例插件已安装、读取详情、停用并重新启用",
-          ),
-        );
-        add(
-          t(
-            "Version 1.0.0 → 1.0.1 · Verified uninstall and registry removal",
-            "版本 1.0.0 → 1.0.1 · 确认已卸载并移除市场",
-          ),
-        );
-        add(
-          t(
-            "plugin init · Manifest validated · plugin eval files created",
-            "plugin init · 已校验清单 · 已创建 plugin eval 文件",
-          ),
-        );
+        add(msg(t, "claudesession.claudeCodeOfflineSamplesOnlyNoHost"));
+        add(msg(t, "claudesession.authStatusTemporaryAccountSignedOutAgents"));
+        add(msg(t, "claudesession.autoModeConfigMatchesDefaultsInThis"));
+        add(msg(t, "claudesession.mcpAddLocalTestConnectedDuplicateRefused"));
+        add(msg(t, "claudesession.mcpAddJsonProjectPendingApprovalUser"));
+        add(msg(t, "claudesession.mcpGetAndListCheckedMcpRemove"));
+        add(msg(t, "claudesession.localMarketplaceAddedListedAndRefreshed"));
+        add(msg(t, "claudesession.pluginInstalledDetailsReadDisabledAndRe"));
+        add(msg(t, "claudesession.version100101"));
+        add(msg(t, "claudesession.pluginInitManifestValidatedPluginEvalFiles"));
       }
       return rows;
     case "builtins":
@@ -823,298 +678,109 @@ function listingRows(
       return rows;
     case "sdk":
       if (data.state === "disabled")
-        add(
-          t(
-            "Disabled · Ask the host operator to enable the offline SDK check",
-            "未开启 · 请联系主机管理员开启离线 SDK 检查",
-          ),
-        );
+        add(msg(t, "claudebuiltins.disabledAskTheHostOperatorToEnable"));
       else if (data.state === "unavailable")
-        add(
-          t(
-            "Check SDK, Node and Linux isolation on the host, then retry",
-            "请核对主机的 SDK、Node 和 Linux 隔离环境后重试",
-          ),
-        );
+        add(msg(t, "claudesession.checkSDKNodeAndLinuxIsolationOn"));
       else {
-        add(
-          t(
-            "Verified offline · SDK and Claude Code",
-            "离线核对通过 · SDK 和 Claude Code",
-          ),
-        );
-        add(
-          t(
-            "Temporary files only · No host changes or model request",
-            "仅用临时文件 · 未更改主机或请求模型",
-          ),
-        );
+        add(msg(t, "claudesession.verifiedOfflineSDKAndClaudeCode"));
+        add(msg(t, "claudesession.temporaryFilesOnlyNoHostChangesOr"));
         if ("controls" in data && data.controls) {
           add(
-            t(
-              "Restricted CLI · set_has_subscribers acknowledged on and off",
-              "受限 CLI · set_has_subscribers 已确认开启与关闭",
+            msg(
+              t,
+              "claudesession.restrictedCLISetHasSubscribersAcknowledgedOn",
             ),
           );
+          add(msg(t, "claudesession.cancelAsyncMessageNoMatchForAn"));
           add(
-            t(
-              "cancel_async_message · No match for an absent message",
-              "cancel_async_message · 未找到指定的消息，未取消任何内容",
+            msg(
+              t,
+              "claudesession.renameSessionTemporaryTitleChangedOtherSession",
             ),
           );
-          add(
-            t(
-              "rename_session · Temporary title changed, other session refused",
-              "rename_session · 临时标题已更改，其他会话请求被拒绝",
-            ),
-          );
-          add(
-            t(
-              "set_color · Control unsupported here, use /color after a reply if listed",
-              "set_color · 当前模式不支持该控制，收到回复后若有 /color 可使用",
-            ),
-          );
+          add(msg(t, "claudesession.setColorControlUnsupportedHereUseColor"));
         }
         if ("launch" in data && data.launch) {
+          add(msg(t, "claudesession.argvAndInitializeTemporaryPluginAndStyle"));
+          add(msg(t, "claudesession.localAgentListedNoModelCall"));
+          add(msg(t, "claudesession.externalMCPIgnoredInSafeModeOn"));
           add(
-            t(
-              "argv and initialize · Temporary plugin and style verified",
-              "argv 和 initialize · 已核实临时插件与样式",
-            ),
+            msg(t, "claudesession.supporteddialogkindsRejectedWithoutAHandler"),
           );
-          add(
-            t(
-              "Local agent listed · No model call",
-              "已列出本地代理 · 未调用模型",
-            ),
-          );
-          add(
-            t(
-              "External MCP ignored in safe mode on both launches",
-              "两种启动方式下安全模式都忽略了外部 MCP 配置",
-            ),
-          );
-          add(
-            t(
-              "supportedDialogKinds rejected without a handler",
-              "缺少处理器时拒绝 supportedDialogKinds",
-            ),
-          );
-          add(
-            t(
-              "abortController · Both idle processes exited",
-              "abortController · 两个空闲进程均已退出",
-            ),
-          );
+          add(msg(t, "claudesession.abortcontrollerBothIdleProcessesExited"));
         }
+        add(msg(t, "claudesession.startedAQueryAndClaimedAPrewarmed"));
+        add(msg(t, "claudesession.readModelsCommandsAndAgentsWithoutAccount"));
+        add(msg(t, "claudesession.reloadedStylesPluginsAndSkills"));
+        add(msg(t, "claudesession.switchedToSonnetAndPlanModeChecked"));
+        add(msg(t, "claudesession.readATemporaryFileAndSubmittedIts"));
+        add(msg(t, "claudesession.mcpRegisteredOneSDKToolWithoutCalling"));
+        add(msg(t, "claudesession.mcpDisabledRestoredAndRemovedTheTemporary"));
+        add(msg(t, "claudesession.localSavedConciseAndVerifiedItAt"));
+        add(msg(t, "claudesession.localRefusedALanguageWriteAndKept"));
+        add(msg(t, "claudesession.userSavedMediumEffortForTheSelected"));
         add(
-          t(
-            "Started a query and claimed a prewarmed process",
-            "已启动查询并接管预热进程",
+          msg(
+            t,
+            "claudesession.projectRecordedRefusalToLoadOutsideInstructions",
           ),
         );
-        add(
-          t(
-            "Read models, commands and agents without account credentials",
-            "未使用账号凭据，已读取模型、命令和角色",
-          ),
-        );
-        add(t("Reloaded styles, plugins and skills", "已刷新样式、插件和技能"));
-        add(
-          t(
-            "Switched to Sonnet and plan mode · Checked context usage",
-            "已切换到 Sonnet 和计划模式，并检查上下文用量",
-          ),
-        );
-        add(
-          t(
-            "Read a temporary file and submitted its read state",
-            "已读取临时文件并提交读取状态",
-          ),
-        );
-        add(
-          t(
-            "MCP · Registered one SDK tool without calling it",
-            "MCP · 已注册一个 SDK 工具，未调用",
-          ),
-        );
-        add(
-          t(
-            "MCP · Disabled, restored and removed the temporary server",
-            "MCP · 已停用、恢复并移除临时服务",
-          ),
-        );
-        add(
-          t(
-            "Local · Saved Concise and verified it at the next startup",
-            "本地 · 已保存 Concise 并在下次启动时核对",
-          ),
-        );
-        add(
-          t(
-            "Local · Refused a language write and kept the style",
-            "本地 · 已拒绝语言写入，样式保持不变",
-          ),
-        );
-        add(
-          t(
-            "User · Saved medium effort for the selected model",
-            "用户 · 已为所选模型保存中等推理强度",
-          ),
-        );
-        add(
-          t(
-            "Project · Recorded refusal to load outside instructions",
-            "项目 · 已记录拒绝加载外部指令",
-          ),
-        );
-        add(
-          t(
-            "No model usage · No matching task or queued input",
-            "无模型用量 · 无匹配任务或排队输入",
-          ),
-        );
-        add(
-          t(
-            "File rewind disabled in this temporary query",
-            "临时查询未启用文件回退",
-          ),
-        );
-        add(
-          t(
-            "SDK server · Resource reads and reconnect refused",
-            "SDK 服务 · 已拒绝资源读取和重连",
-          ),
-        );
-        add(
-          t(
-            "Inspect the actual host settings separately with /config",
-            "请用 /config 单独检查主机实际设置",
-          ),
-        );
+        add(msg(t, "claudesession.noModelUsageNoMatchingTaskOr"));
+        add(msg(t, "claudesession.fileRewindDisabledInThisTemporaryQuery"));
+        add(msg(t, "claudesession.sdkServerResourceReadsAndReconnectRefused"));
+        add(msg(t, "claudesession.inspectTheActualHostSettingsSeparatelyWith"));
       }
       return rows;
     case "host":
       add(data.version ? "Claude Code " + data.version : "Claude Code");
       add(
-        t(
-          data.login === "token"
-            ? "Restricted · Token login detected. Model access untested."
-            : "Restricted · Environment key detected. Model access untested.",
-          data.login === "token"
-            ? "受限模式 · 已检测到令牌登录，未测试模型访问。"
-            : "受限模式 · 已检测到环境密钥，未测试模型访问。",
-        ),
+        data.login === "token"
+          ? msg(t, "claudesession.tokenLogin")
+          : msg(t, "claudesession.keyLogin"),
       );
-      add(
-        t(
-          "On the server host, check claude auth status and claude --version.",
-          "在服务主机检查 claude auth status 和 claude --version。",
-        ),
-      );
-      add(
-        t(
-          "Keep credentials on the host. After a service restart, start a new session.",
-          "凭据留在主机。服务重启后请新建会话。",
-        ),
-      );
-      add(
-        t(
-          "Installation and program trust need host approval. See claude install --help.",
-          "安装与程序信任需要主机授权。请查看 claude install --help。",
-        ),
-      );
-      add(
-        t(
-          "For settings, check /config, /permissions and /hooks. Host policy applies.",
-          "通过 /config、/permissions、/hooks 核对设置。主机策略始终生效。",
-        ),
-      );
-      add(
-        t(
-          "Use claude plugin list on the host. /plugins checks the restricted process and enrolled manifests.",
-          "在主机运行 claude plugin list。/plugins 检查受限进程和获准的清单。",
-        ),
-      );
-      add(
-        t(
-          "Use claude mcp --help on the host. Only enrolled services appear in /mcp.",
-          "在主机查看 claude mcp --help。/mcp 仅检查已登记服务。",
-        ),
-      );
-      add(
-        t(
-          "Host background sessions and logs stay separate. See claude agents --help.",
-          "主机后台会话及日志独立管理。请查看 claude agents --help。",
-        ),
-      );
-      add(
-        t(
-          "Check /host again for version and sign-in. Verify host-only changes there.",
-          "再次用 /host 核对版本与登录。主机专属变更请在主机复核。",
-        ),
-      );
+      add(msg(t, "claudesession.onTheServerHostCheckClaudeAuth"));
+      add(msg(t, "claudesession.keepCredentialsOnTheHostAfterA"));
+      add(msg(t, "claudesession.installationAndProgramTrustNeedHostApproval"));
+      add(msg(t, "claudesession.forSettingsCheckConfigPermissionsAndHooks"));
+      add(msg(t, "claudesession.useClaudePluginListOnTheHost"));
+      add(msg(t, "claudesession.useClaudeMcpHelpOnTheHost"));
+      add(msg(t, "claudesession.hostBackgroundSessionsAndLogsStaySeparate"));
+      add(msg(t, "claudesession.checkHostAgainForVersionAndSign"));
       if (data.help === "verified") {
-        add(
-          t(
-            "Verified help · On the host, inspect a topic with --help. Flags are references only. Use a trusted directory and obtain authorization before making changes.",
-            "帮助已核实 · 在主机用 --help 查看用法。选项仅供查阅，变更前请确认目录可信并取得授权。",
-          ),
-        );
+        add(msg(t, "claudesession.verifiedHelpOnTheHostInspectA"));
         for (const row of guide) add(row);
       } else if (data.help === "unavailable")
-        add(
-          t(
-            "Help could not be verified. Check the CLI and host isolation, then retry.",
-            "无法核实帮助。请检查 CLI 和主机隔离环境后重试。",
-          ),
-        );
+        add(msg(t, "claudesession.helpCouldNotBeVerifiedCheckThe"));
       break;
     case "version":
       add(
         "Claude Code " +
           data.version +
-          t(" · Native control verified", " · 原生控制接口已核实"),
+          msg(t, "claudesession.nativeControlVerified"),
       );
       break;
     case "commands":
       add(
-        t("Built-ins", "内置命令") +
+        msg(t, "claudesession.builtIns") +
           " · " +
           data.names.length +
-          t(" · Hidden ", " · 隐藏 ") +
+          msg(t, "claudesession.hidden") +
           data.hidden,
       );
-      add(
-        t(
-          "Inspection only. Use the composer menu for integrated actions.",
-          "仅供查看。已接入的操作见输入菜单。",
-        ),
-      );
+      add(msg(t, "claudesession.inspectionOnlyUseTheComposerMenuFor"));
       for (const name of data.names) {
         const notice = shortcuts.notices.find((entry) => entry.name === name);
-        add(notice ? name + " · " + t(notice.en, notice.zh) : name);
+        add(notice ? name + " · " + protocolHint(t, notice) : name);
       }
       break;
     case "mcpDisabled":
-      add(
-        t(
-          "Disabled by Claude Code. Ask the host operator to enable the service and check /mcp again.",
-          "Claude Code 已停用服务。请主机管理员启用后用 /mcp 复查。",
-        ),
-      );
+      add(msg(t, "claudesession.disabledByClaudeCodeAskTheHost"));
       break;
     case "mcp":
       add(
         data.tools.length
-          ? t(
-              "/mcp-tool name task · /mcp-call name {} after chat · Each call requires approval",
-              "/mcp-tool 名称 任务 · 对话后可用 /mcp-call 名称 {} · 每次调用均需审批",
-            )
-          : t(
-              "No tools. Ask the server operator to check YIWOCODE_CLAUDE_MCP.",
-              "无工具。请服务管理员核对 YIWOCODE_CLAUDE_MCP。",
-            ),
+          ? msg(t, "claudesession.mcpToolNameTaskMcpCallName")
+          : msg(t, "claudesession.noToolsAskTheServerOperatorTo"),
       );
       for (const tool of data.tools) {
         add(tool.name);
@@ -1123,19 +789,14 @@ function listingRows(
       }
       break;
     case "usage":
+      add(msg(t, "claudesession.nativeCheckMayExcludeEarlierProcesses"));
       add(
-        t(
-          "Native check · May exclude earlier processes",
-          "原生检查 · 可能不含先前进程",
-        ),
-      );
-      add(
-        t("Estimate USD ", "估算 USD ") +
+        msg(t, "claudesession.estimateUSD") +
           data.usd +
           " · API " +
           data.apiMs +
           " ms · " +
-          t("Lines", "行数") +
+          msg(t, "claudesession.lines") +
           " +" +
           data.added +
           " −" +
@@ -1143,101 +804,76 @@ function listingRows(
       );
       add(
         data.limits
-          ? t("Check limits on host", "请在主机查看限额")
-          : t("Rate limits unavailable", "限额不可用"),
+          ? msg(t, "claudesession.checkLimitsOnHost")
+          : msg(t, "claudesession.rateLimitsUnavailable"),
       );
       break;
     case "models":
     case "styles":
       add(
         data.kind === "models"
-          ? t(
-              "Native aliases · /model shows the authorized binding",
-              "原生别名 · 用 /model 查看已授权的绑定",
-            )
-          : t(
-              "Restricted refresh · /style selects for one turn",
-              "受限刷新 · 用 /style 选择本轮风格",
-            ),
+          ? msg(t, "claudesession.nativeAliasesModelShowsTheAuthorizedBinding")
+          : msg(t, "claudesession.restrictedRefreshStyleSelectsForOneTurn"),
       );
       for (const name of data.names) add(name);
       break;
     case "permissions":
       add(
-        t("Ask", "询问") +
+        msg(t, "claudesession.ask") +
           " " +
           data.ask +
           " · " +
-          t("Deny", "拒绝") +
+          msg(t, "pane.deny") +
           " " +
           data.deny +
           " · " +
-          t("Allow", "允许") +
+          msg(t, "claudesession.allow") +
           " " +
           data.allow,
       );
-      if (data.managed) add(t("Managed rules only", "仅托管规则"));
-      add(
-        t(
-          "Counts describe host rules. Each tool still needs permission.",
-          "以上为主机规则数量。每次工具调用仍需授权。",
-        ),
-      );
+      if (data.managed) add(msg(t, "claudesession.managedRulesOnly"));
+      add(msg(t, "claudesession.countsDescribeHostRulesEachToolStill"));
       break;
     case "hooks":
-      add(t("Configured hooks", "已配置钩子") + " · " + data.configured);
-      if (data.disabled) add(t("All hooks disabled", "钩子全部禁用"));
-      add(t("Known events", "已知事件") + " · " + data.events.length);
+      add(msg(t, "claudesession.configuredHooks") + " · " + data.configured);
+      if (data.disabled) add(msg(t, "claudesession.allHooksDisabled"));
+      add(msg(t, "claudesession.knownEvents") + " · " + data.events.length);
       for (const event of data.events) add(event);
       break;
     case "plugins":
       add(
         data.held
-          ? t(
-              "Refresh held to protect the prompt cache",
-              "为保护提示缓存暂缓刷新",
-            )
-          : t(
-              "Restricted check only · no session change",
-              "仅限受限检查 · 会话未改变",
-            ),
+          ? msg(t, "claudesession.refreshHeldToProtectThePromptCache")
+          : msg(t, "claudesession.restrictedCheckOnlyNoSessionChange"),
       );
       add(
-        t("Reported plugins", "报告的插件") +
+        msg(t, "claudesession.reportedPlugins") +
           " · " +
           data.names.length +
           " · " +
-          t("Errors", "错误") +
+          msg(t, "claudesession.errors") +
           " " +
           data.errors,
       );
       if (data.manifests) {
         add(
-          t(
-            "Isolated copies · Referenced files omitted, which can cause errors. No installation or activation.",
-            "隔离副本 · 未包含引用文件，可能因此报错。不安装或启用。",
-          ),
+          msg(t, "claudesession.isolatedCopiesReferencedFilesOmittedWhichCan"),
         );
         const labels = {
-          absent: t("File absent", "文件不存在"),
-          unavailable: t("Check unavailable", "检查不可用"),
-          passed: t("Passed", "通过"),
-          refused: t("Copy has errors or warnings", "副本有错误或警告"),
+          absent: msg(t, "claudesession.fileAbsent2"),
+          unavailable: msg(t, "claudesession.checkUnavailable"),
+          passed: msg(t, "claudesession.passed"),
+          refused: msg(t, "claudesession.copyHasErrorsOrWarnings"),
         };
         add("plugin.json · " + labels[data.manifests.plugin]);
         add("marketplace.json · " + labels[data.manifests.marketplace]);
-        add(
-          t(
-            "On the host use claude plugin validate --strict <path> for the .claude-plugin file. Then check here again.",
-            "在主机对 .claude-plugin 下的文件运行 claude plugin validate --strict <路径>。然后在此复查。",
-          ),
-        );
+        add(msg(t, "claudesession.onTheHostUseClaudePluginValidate"));
       }
       for (const name of data.names) add(name);
       break;
     case "skills":
       add(
-        t("Skills in this restricted check", "本次受限检查中的技能") +
+        msg(t, "claudesession.skillsInThisRestrictedCheck") +
           " · " +
           data.names.length,
       );
@@ -1245,10 +881,7 @@ function listingRows(
   }
   rows.unshift([
     data.kind,
-    t(
-      "Check settings and policy in Claude Code on the host, then check again here.",
-      "请在主机上的 Claude Code 核对设置和策略，然后在此复查。",
-    ),
+    msg(t, "claudesession.checkSettingsAndPolicyInClaudeCode"),
   ]);
   return rows;
 }

@@ -254,22 +254,9 @@ export async function capabilities(
   signal: AbortSignal,
   modelForTurn?: string,
 ) {
-  if (
-    !project ||
-    (room.native?.provider !== "codex" &&
-      room.native?.provider !== "claude" &&
-      room.native?.provider !== "pi" &&
-      room.native?.provider !== "rpi")
-  )
-    throw new Failure(422);
+  if (!project || !room.native) throw new Failure(422);
   const probe = await discover(user, project, signal, room.native.provider);
-  if (modelForTurn)
-    check(
-      room.native.provider === "codex" ||
-        ((room.native.provider === "pi" || room.native.provider === "rpi") &&
-          modelForTurn.split("/")[0] === room.native.model.split("/")[0]),
-    );
-  if (room.native.provider === "codex" && probe.models[0]) {
+  if (probe.composer?.catalogModels && probe.models[0]) {
     const { model, effort } = room.native;
     const selected = probe.models.find((m) => m.id === model);
     if (selected) {
@@ -289,15 +276,14 @@ export async function capabilities(
   if (
     probe.status !== "ready" ||
     !model ||
-    (room.profile === "codex" &&
-      (model.serviceRevision ?? 1) !== room.profileRevision) ||
-    ((room.native.provider === "pi" || room.native.provider === "rpi") &&
-      (model.serviceRevision ?? 1) !== room.profileRevision) ||
+    (model.serviceRevision !== undefined &&
+      room.profile === room.native.provider &&
+      model.serviceRevision !== room.profileRevision) ||
     probe.host !== room.native.host ||
     probe.root !== room.native.root
   )
     throw new Failure(422);
-  return { ...model, models: probe.models };
+  return { ...model, models: probe.models, composer: probe.composer };
 }
 
 export async function prepareTurn(
@@ -310,15 +296,7 @@ export async function prepareTurn(
   signal: AbortSignal,
   update: (items: Pick[]) => void,
 ): Promise<Action> {
-  check(
-    !inputs.invalid &&
-      draft.trim() &&
-      (room.native?.provider === "codex" ||
-        room.native?.provider === "pi" ||
-        room.native?.provider === "rpi" ||
-        (room.native?.provider === "claude" &&
-          inputs.items.every((p) => "path" in p))),
-  );
+  check(!inputs.invalid && draft.trim() && room.native);
   const items = inputs.items.slice();
   limits(items);
   const model = await capabilities(
@@ -329,6 +307,11 @@ export async function prepareTurn(
     inputs.modelForTurn,
   );
   if (
+    items.some(
+      (p) =>
+        ("path" in p ? model.composer?.project : model.composer?.device) ===
+        false,
+    ) ||
     !model.efforts.includes(inputs.effort || room.native.effort) ||
     (items.some((p) => p.mediaType === "image/png") &&
       !model.inputs.includes("image"))

@@ -1,3 +1,9 @@
+import { msg, type Copy } from "./i18n";
+import { region, languages } from "./i18n";
+import { connect, returnOrigin } from "./servers";
+import { destination } from "./api";
+import { agentNames } from "./native";
+import { copyText } from "./Reading";
 import { useInbox } from "./useInbox";
 import type { ModelChoice } from "./Models";
 import { reviewRoute } from "./reviewRoute";
@@ -7,6 +13,7 @@ import { changeSession } from "./history";
 import {
   Fragment,
   useMemo,
+  useEffectEvent,
   useState,
   useRef,
   useEffect,
@@ -19,6 +26,7 @@ import { Failure, IdentityChanged, current, type Identity } from "./api";
 import { Drafts } from "./drafts";
 import {
   library,
+  workspaces,
   snapshot,
   registerProject,
   type Snapshot,
@@ -27,6 +35,7 @@ import {
 import { browse, type Directory, type Target } from "./native";
 import {
   phase,
+  readBranches,
   navigation,
   visit,
   matches,
@@ -71,6 +80,7 @@ type Overlay =
   | "inbox"
   | "archive"
   | "projects"
+  | "newProject"
   | "split"
   | "account"
   | "filter"
@@ -82,6 +92,22 @@ type Props = {
   expire: () => void;
   logout: () => void;
 };
+function activity(entry: Entry, t: Copy) {
+  return activityLabel(entry.session.activity, t);
+}
+export function activityLabel(state: string | undefined, t: Copy) {
+  return state === "waiting_approval"
+    ? msg(t, "studio.waitingForApproval")
+    : state === "waiting_input"
+      ? msg(t, "studio.waitingForInput")
+      : state === "unknown"
+        ? msg(t, "inspector.outcomeUnknown")
+        : state === "archived"
+          ? msg(t, "studio.archived")
+          : phase(state) === "running"
+            ? msg(t, "studio.running")
+            : msg(t, "inspector.idle");
+}
 function useDesk({ user, expire, logout, recovery }: Props) {
   const t = useText(),
     narrow = useMedia("(max-width:850px)"),
@@ -104,7 +130,9 @@ function useDesk({ user, expire, logout, recovery }: Props) {
   );
   const [drafts] = useState(() => new Drafts(user)),
     [seen] = useState(() => new Map<string, number>());
-  const [aliases, renameItem] = useState(new Map<string, string>());
+  const look = useLook();
+  const [aliases, renameItem] = useState(() => new Map(look.value.aliases));
+  const [folded, setFolded] = useState<string[]>(look.value.folded ?? []);
   const [libraryData, update] = useState<Library>({
       projects: [],
       sessions: [],
@@ -119,14 +147,17 @@ function useDesk({ user, expire, logout, recovery }: Props) {
       entry?: Entry | undefined;
       project?: Target | undefined;
     }>();
-  const look = useLook();
   const [settings, setSettings] = useState(""),
     [side, fold] = useState(look.value.side !== false),
     [drawer, reveal] = useState(false);
   const [filter, filterBy] = useState<Filter>("all"),
     [error, fail] = useState<{ sid: string; lost: boolean }>();
   const [branch, named] = useState(new Map<string, string>()),
-    [pins, pin] = useState<string[]>([]);
+    [pins, pin] = useState<string[]>(look.value.pins ?? []);
+  useEffect(() => {
+    if (loaded)
+      look.save({ ...look.value, pins, folded, aliases: [...aliases] });
+  }, [pins, folded, aliases, loaded]);
   const [offline, network] = useState(!navigator.onLine);
   const serial = useRef(0),
     listSerial = useRef(0),
@@ -151,6 +182,7 @@ function useDesk({ user, expire, logout, recovery }: Props) {
     [libraryData, aliases],
   );
   useEffect(() => {
+    if (!loaded) return;
     const visible = new Set([
       ...libraryData.projects.map((p) => "p" + p.id),
       ...libraryData.sessions.map((s) => "s" + s.id),
@@ -174,7 +206,7 @@ function useDesk({ user, expire, logout, recovery }: Props) {
         session.id !== second &&
         session.activity !== "archived"
       ) {
-        toast(title + " · " + t("Turn ended", "本轮已结束"));
+        toast(title + " · " + msg(t, "studio.turnEnded"));
       }
     }
     watching.current = active;
@@ -223,7 +255,11 @@ function useDesk({ user, expire, logout, recovery }: Props) {
   );
   function toggle() {
     if (narrow) reveal(!drawer);
-    else fold(!side);
+    else {
+      fold(!side);
+      const next = { ...look.value, side: !side };
+      if (!look.save(next)) look.choose(next);
+    }
   }
   function showPanel(name?: Panel) {
     if (name) pair(undefined);
@@ -266,15 +302,33 @@ function useDesk({ user, expire, logout, recovery }: Props) {
     setSettings("");
     wait(false);
   }
-  function start(project?: Target) {
-    if (!project)
-      project =
-        main && "project" in main
-          ? main.project
-          : entries.find((e) => e.session.id === sid)?.project;
+  function start(project?: Target, alongside = false) {
+    if (!project) {
+      const focused =
+        document.activeElement?.closest<HTMLElement>("[data-pane]")?.dataset
+          .pane ?? sid;
+      const e = entries.find((item) => item.session.id === focused);
+      if (e?.project)
+        project =
+          e.project.workspaceId === e.session.workspaceId
+            ? e.project
+            : {
+                ...e.project,
+                workspaceId: e.session.workspaceId,
+                managed: true,
+              };
+      else if (main && "project" in main) project = main.project;
+    }
     if (!project) {
       if (catalog.projects.length === 1) project = catalog.projects[0];
-      else return menu(catalog.projects.length ? "projects" : "add");
+      else return menu(catalog.projects.length ? "newProject" : "add");
+    }
+    if (alongside && !phone && sid) {
+      close();
+      inspect(undefined);
+      reveal(false);
+      pair({ project: project!, nonce: ++serial.current });
+      return;
     }
     home();
     store("");
@@ -323,7 +377,7 @@ function useDesk({ user, expire, logout, recovery }: Props) {
     }
     if (side) {
       pair(undefined);
-      toast(t("Could not open the other session", "无法打开另一会话"));
+      toast(msg(t, "studio.couldNotOpenTheOtherSession"));
       return;
     }
     display(undefined);
@@ -365,6 +419,12 @@ function useDesk({ user, expire, logout, recovery }: Props) {
       if (token === serial.current) wait(false);
     }
   }
+  function reviewReply(id: string, turn: string) {
+    if (id !== sid && id !== second) return;
+    const hash = "#session/" + id + "/review/turn/" + turn;
+    if (location.hash !== hash) history.pushState(null, "", hash);
+    void jump(id, false, true);
+  }
   function created(
     room: Snapshot,
     body: string,
@@ -372,7 +432,13 @@ function useDesk({ user, expire, logout, recovery }: Props) {
     files: Pick[],
     permission: Permission,
     restore = false,
+    secondary = false,
   ) {
+    if (secondary) {
+      pair({ room, send: body, next, files, restore, permission });
+      void refresh();
+      return;
+    }
     home();
     store(room.sid);
     display({ room, send: body, next, files, restore, permission });
@@ -491,48 +557,52 @@ function useDesk({ user, expire, logout, recovery }: Props) {
       inspect(undefined);
     }
   }, [phone]);
+  const handleKey = useEffectEvent((e: KeyboardEvent) => {
+    if (settings && e.key !== "Escape") return;
+    if (
+      e.isComposing ||
+      e.defaultPrevented ||
+      document.querySelector("[aria-modal=true]")
+    )
+      return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k")
+      menu(
+        "search",
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null,
+      );
+    else if (!settings && (e.ctrlKey || e.metaKey) && e.code === "KeyB")
+      toggle();
+    else if (!settings && e.altKey && e.code === "KeyO") menu("add");
+    else if (!settings && e.altKey && e.code === "KeyD" && main)
+      showPanel("diff");
+    else if (e.key === "F6") {
+      const other = document.activeElement?.closest("#main")
+        ? "#right"
+        : "#main";
+      document
+        .querySelector<HTMLElement>(
+          other + " .box textarea," + other + " .tab.active",
+        )
+        ?.focus();
+    } else if (e.altKey && e.code === "KeyN") {
+      const side = !!peer && !!document.activeElement?.closest("#right");
+      start(side && peer && "project" in peer ? peer.project : undefined, side);
+    } else if (e.key === "Escape") {
+      if (settings) configure("");
+      else if (drawer) reveal(false);
+      else if (panel) inspect(undefined);
+      else if (peer) pair(undefined);
+      else return;
+    } else return;
+    e.preventDefault();
+  });
   useEffect(() => {
-    function shortcuts(e: KeyboardEvent) {
-      if (
-        e.isComposing ||
-        e.defaultPrevented ||
-        document.querySelector("[aria-modal=true]")
-      )
-        return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k")
-        menu(
-          "search",
-          document.activeElement instanceof HTMLElement
-            ? document.activeElement
-            : null,
-        );
-      else if (!settings && (e.ctrlKey || e.metaKey) && e.code === "KeyB")
-        toggle();
-      else if (!settings && e.altKey && e.code === "KeyO") menu("add");
-      else if (!settings && e.altKey && e.code === "KeyD" && main)
-        showPanel("diff");
-      else if (e.key === "F6") {
-        const other = document.activeElement?.closest("#main")
-          ? "#right"
-          : "#main";
-        document
-          .querySelector<HTMLElement>(
-            other + " .box textarea," + other + " .tab.active",
-          )
-          ?.focus();
-      } else if (e.altKey && e.code === "KeyN") start();
-      else if (e.key === "Escape") {
-        if (settings) configure("");
-        else if (drawer) reveal(false);
-        else if (panel) inspect(undefined);
-        else if (peer) pair(undefined);
-        else return;
-      } else return;
-      e.preventDefault();
-    }
+    const shortcuts = (e: KeyboardEvent) => handleKey(e);
     window.addEventListener("keydown", shortcuts);
     return () => window.removeEventListener("keydown", shortcuts);
-  });
+  }, []);
   return {
     t,
     user,
@@ -563,6 +633,7 @@ function useDesk({ user, expire, logout, recovery }: Props) {
     overlay,
     close,
     jump,
+    reviewReply,
     start,
     created,
     main,
@@ -595,6 +666,8 @@ function useDesk({ user, expire, logout, recovery }: Props) {
     branch,
     named,
     pins,
+    folded,
+    setFolded,
     pin,
   };
 }
@@ -616,7 +689,7 @@ export function Studio(props: Props) {
 export function navButton(
   icon: SymbolName,
   label: string,
-  click: () => void,
+  click: (event: React.MouseEvent<HTMLButtonElement>) => void,
   extra?: ReactNode,
   active = false,
 ) {
@@ -632,6 +705,7 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 function Sidebar() {
   const {
     serverName,
+    phone,
     offline,
     t,
     entries,
@@ -648,57 +722,61 @@ function Sidebar() {
     toggle,
     drafts,
     pins,
+    folded,
+    setFolded: set,
     configure,
     reveal,
   } = useStudio();
-  const [folded, set] = useState<string[]>([]);
-  const { count } = inbox;
+  const count = inbox.alerts.length;
   return (
     <nav
       id="nav"
       className={"stack" + (side ? "" : " hidden")}
-      aria-label={t("Projects and sessions", "项目与会话")}
+      aria-label={msg(t, "studio.projectsAndSessions")}
     >
       <div className="brand row">
         {logo}YiwoCode{spacer}
         <Tool
           icon="panel"
-          label={t("Collapse sidebar", "收起侧栏")}
+          label={msg(t, "studio.collapseSidebar")}
           onClick={toggle}
         />
       </div>
       {navButton(
         "edit",
-        t("New session", "新建会话"),
-        () => start(),
+        msg(t, "pane.newSession"),
+        (e) =>
+          !e.shiftKey && !phone && catalog.projects.length > 1
+            ? menu("newProject", e.currentTarget)
+            : start(),
         <kbd>{mac ? "⌥ N" : "Alt N"}</kbd>,
       )}
       {navButton(
         "search",
-        t("Search", "搜索"),
+        msg(t, "inspector.search"),
         () => menu("search"),
         <kbd>{mac ? "⌘" : "Ctrl"} K</kbd>,
       )}
       {navButton(
         "inbox",
-        t("Inbox", "收件箱"),
+        msg(t, "actions.inbox"),
         () => menu("inbox"),
         count ? <span className="badge">{count}</span> : null,
       )}
       <div className="between section">
         <button
           className="g4"
-          aria-label={t("Filter sessions", "筛选项目会话")}
+          aria-label={msg(t, "studio.filterSessions")}
           onClick={(e) => menu("filter", e.currentTarget)}
         >
           {filter === "all"
-            ? t("Projects", "项目")
-            : t("In progress", "进行中")}
+            ? msg(t, "studio.projects")
+            : msg(t, "studio.inProgress")}
           {down}
         </button>
         <button className="small" onClick={() => menu("add")}>
           <Icon name="plus" />
-          {t("Add project", "添加项目")}
+          {msg(t, "settings.addProject")}
         </button>
       </div>
       <div className="scroll grow" id="projects">
@@ -724,6 +802,10 @@ function Sidebar() {
                 <div className="row project">
                   <button
                     className="grow"
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      menu("project", e.currentTarget, undefined, p);
+                    }}
                     onClick={() =>
                       set(
                         hidden
@@ -738,7 +820,7 @@ function Sidebar() {
                   </button>
                   <Tool
                     icon="more"
-                    label={p.name + t(" project options", " 项目选项")}
+                    label={p.name + msg(t, "studio.projectOptions")}
                     onClick={(e) =>
                       menu("project", e.currentTarget, undefined, p)
                     }
@@ -746,9 +828,11 @@ function Sidebar() {
                   <Tool
                     icon="plus"
                     label={
-                      t("New session in ", "在 ") + p.name + t("", " 新建会话")
+                      msg(t, "studio.newSessionIn") +
+                      p.name +
+                      msg(t, "studio.label")
                     }
-                    onClick={() => start(p)}
+                    onClick={(event) => start(p, event.shiftKey)}
                   />
                 </div>
                 {!hidden &&
@@ -782,7 +866,11 @@ function Sidebar() {
                         >
                           <button
                             className="entry"
-                            data-hint={entry.title}
+                            data-hint={entry.title + " · " + activity(entry, t)}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              menu("session", e.currentTarget, entry);
+                            }}
                             onClick={(e) => jump(id, e.shiftKey)}
                           >
                             <span
@@ -791,21 +879,46 @@ function Sidebar() {
                                 (mark ? "" : entry.unread ? "unread" : "idle")
                               }
                             >
-                              {mark}
+                              <span
+                                aria-label={activity(entry, t)}
+                                title={activity(entry, t)}
+                              >
+                                {mark}
+                              </span>
                             </span>
-                            <span className="grow cut">{entry.title}</span>
+                            <span className="grow cut">
+                              {entry.session.shared &&
+                                msg(t, "studio.sharedReadOnly")}
+                              {entry.title}
+                              {draft && drafts.preview(id) && (
+                                <small> · {drafts.preview(id)}</small>
+                              )}
+                            </span>
                             <small>
-                              {id === second
-                                ? t("Side", "并排")
-                                : draft
-                                  ? t("Draft", "草稿")
-                                  : null}
+                              {id === second ? (
+                                msg(t, "studio.side")
+                              ) : draft ? (
+                                msg(t, "studio.draft")
+                              ) : entry.session.updatedAt ? (
+                                <time
+                                  dateTime={new Date(
+                                    entry.session.updatedAt * 1000,
+                                  ).toISOString()}
+                                >
+                                  {new Date(
+                                    entry.session.updatedAt * 1000,
+                                  ).toLocaleTimeString(region(t), {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })}
+                                </time>
+                              ) : null}
                             </small>
                           </button>
                           <Tool
                             icon="more"
                             label={
-                              t("Session actions", "会话操作") +
+                              msg(t, "studio.sessionActions") +
                               " · " +
                               entry.title
                             }
@@ -818,9 +931,12 @@ function Sidebar() {
                       );
                     })
                   ) : (
-                    <button className="mute small" onClick={() => start(p)}>
+                    <button
+                      className="mute small"
+                      onClick={(event) => start(p, event.shiftKey)}
+                    >
                       <Icon name="plus" />
-                      {t("New session", "新建会话")}
+                      {msg(t, "pane.newSession")}
                     </button>
                   ))}
               </section>
@@ -829,15 +945,15 @@ function Sidebar() {
         ) : (
           <button className="border" onClick={() => menu("add")}>
             <Icon name="addfolder" />
-            {t("Choose project directory", "选择项目目录")}
+            {msg(t, "studio.chooseProjectDirectory")}
           </button>
         )}
       </div>
       <footer>
-        {navButton("archive", t("Archived sessions", "归档会话"), () =>
+        {navButton("archive", msg(t, "studio.archivedSessions"), () =>
           menu("archive"),
         )}
-        {navButton("settings", t("Settings", "设置"), () => {
+        {navButton("settings", msg(t, "settings.settings"), () => {
           reveal(false);
           configure("general");
         })}
@@ -853,7 +969,9 @@ function Sidebar() {
             <small>
               {!offline && <i className="dot" />}
               {serverName} ·{" "}
-              {offline ? t("Offline", "离线") : t("Connected", "已连接")}
+              {offline
+                ? msg(t, "settings.offline")
+                : msg(t, "settings.connected")}
             </small>
           </span>
           {down}
@@ -922,7 +1040,7 @@ function Workspace() {
     <>
       {d.offline && (
         <button role="alert" className="error-note" onClick={() => d.refresh()}>
-          {t("Offline · Reconnect", "离线 · 重新连接")}
+          {msg(t, "studio.offlineReconnect")}
         </button>
       )}
       {settings ? (
@@ -943,14 +1061,14 @@ function Workspace() {
                 <header className="row topbar">
                   <Tool
                     icon="panel"
-                    label={t("Toggle sidebar", "切换侧栏")}
+                    label={msg(t, "settings.toggleSidebar")}
                     onClick={toggle}
                   />
                   {d.serverName}
                   {spacer}
                   <Tool
                     icon="monitor"
-                    label={t("Switch server", "切换服务器")}
+                    label={msg(t, "studio.switchServer")}
                     onClick={(e) => menu("account", e.currentTarget)}
                   />
                 </header>
@@ -962,14 +1080,8 @@ function Workspace() {
                     <>
                       <h2>
                         {error.lost
-                          ? t(
-                              "This session is no longer available",
-                              "此会话已无法访问",
-                            )
-                          : t(
-                              "Unable to verify this session",
-                              "暂时无法核实会话状态",
-                            )}
+                          ? msg(t, "studio.thisSessionIsNoLongerAvailable")
+                          : msg(t, "studio.unableToVerifyThisSession")}
                       </h2>
                       <button
                         className="primary"
@@ -981,7 +1093,7 @@ function Workspace() {
                               })
                         }
                       >
-                        {t("Refresh access", "刷新权限")}
+                        {msg(t, "studio.refreshAccess")}
                       </button>
                       <button
                         onClick={() => {
@@ -989,34 +1101,41 @@ function Workspace() {
                           d.home();
                         }}
                       >
-                        {t("Back to projects", "返回项目")}
+                        {msg(t, "studio.backToProjects")}
                       </button>
                     </>
                   ) : d.catalog.projects.length ? (
                     <>
-                      <h2>{t("New session", "新建会话")}</h2>
+                      <h2>{msg(t, "pane.newSession")}</h2>
                       <button className="primary" onClick={() => d.start()}>
                         <Icon name="edit" />
-                        {t("Choose project", "选择项目")}
+                        {msg(t, "studio.chooseProject")}
                       </button>
                     </>
                   ) : (
                     <>
-                      <h2>{t("Open your first project", "打开第一个项目")}</h2>
+                      <h2>{msg(t, "studio.openYourFirstProject")}</h2>
                       <p className="mute">
-                        {t("Choose a working directory on ", "在 ") +
+                        {msg(t, "studio.chooseAWorkingDirectoryOn") +
                           d.serverName +
-                          t(".", " 上选择工作目录。")}
+                          msg(t, "studio.label2")}
                       </p>
+                      <button
+                        className="border"
+                        onClick={() => d.configure("agents")}
+                      >
+                        <Icon name="terminal" />
+                        {msg(t, "agents.setup")}
+                      </button>
                       <button className="primary" onClick={() => menu("add")}>
                         <Icon name="addfolder" />
-                        {t("Add project", "添加项目")}
+                        {msg(t, "settings.addProject")}
                       </button>
                       <button
                         className="mute"
                         onClick={() => d.configure("servers")}
                       >
-                        {t("Manage servers", "管理服务器")}
+                        {msg(t, "studio.manageServers")}
                       </button>
                     </>
                   )}
@@ -1040,7 +1159,7 @@ function Workspace() {
                 <div
                   id="handle"
                   role="separator"
-                  aria-label={d.t("Adjust pane width", "调整分栏宽度")}
+                  aria-label={msg(d.t, "studio.adjustWidth")}
                   aria-orientation="vertical"
                   tabIndex={0}
                   onKeyDown={(e) => {
@@ -1083,24 +1202,77 @@ function Overlays({
   const [query, search] = useState(""),
     [index, move] = useState(0),
     look = useLook();
+  useEffect(() => {
+    if (kind !== "search" && kind !== "split") return;
+    const ctl = new AbortController();
+    void readBranches(
+      user,
+      catalog.sessions.filter((s) => !s.shared).map((s) => s.workspaceId),
+      ctl.signal,
+    )
+      .then(({ names }) => {
+        if (!ctl.signal.aborted) d.named((old) => new Map([...old, ...names]));
+      })
+      .catch(() => {});
+    return () => ctl.abort();
+  }, [user, kind, catalog.sessions]);
+  const [roots, paths] = useState(new Map<string, string>());
+  useEffect(() => {
+    if (kind !== "projects" && kind !== "newProject") return;
+    const abort = new AbortController();
+    const queue = catalog.projects.values();
+    async function load() {
+      for (const p of queue) {
+        if (abort.signal.aborted) return;
+        try {
+          const root = (await workspaces(user, p.id, abort.signal))[0]?.root;
+          if (root && !abort.signal.aborted)
+            paths((old) => new Map(old).set(p.id, root));
+        } catch {
+          /* One inaccessible project does not hide other choices. */
+        }
+      }
+    }
+    void Promise.all([load(), load(), load()]);
+    return () => abort.abort();
+  }, [catalog.projects, kind, user]);
+  function accessLabel(e: Entry) {
+    return e.session.shared
+      ? msg(t, "studio.sharedReadOnly2")
+      : e.session.activity === "archived" ||
+          e.session.profileId === "rpi-history" ||
+          !e.session.profileId
+        ? msg(t, "inspector.readOnly")
+        : "";
+  }
   const options = entries.filter(
     (e) =>
-      matches(e, query, "all", d.branch) &&
+      (matches(e, query, "all", d.branch) ||
+        [
+          activity(e, t),
+          accessLabel(e),
+          agentNames[e.session.profileId as keyof typeof agentNames],
+        ].some((label) =>
+          label?.toLowerCase().includes(query.trim().toLowerCase()),
+        )) &&
       (kind !== "split" || e.session.id !== sid),
   );
   const active = entry ?? entries.find((e) => e.session.id === sid);
-  const target = project ?? active?.project;
+  const target =
+    project ??
+    active?.project ??
+    (d.main && "project" in d.main ? d.main.project : undefined);
   const renaming =
     kind === "renameProject"
       ? target && {
           key: "p" + target.id,
-          title: t("Project name", "项目名称"),
+          title: msg(t, "studio.projectName"),
           name: target.name,
         }
       : kind === "renameSession"
         ? active && {
             key: "s" + active.session.id,
-            title: t("Session title", "会话标题"),
+            title: msg(t, "studio.sessionTitle"),
             name: active.title,
           }
         : undefined;
@@ -1129,16 +1301,13 @@ function Overlays({
             required
           />
           <p className="small mute">
-            {t(
-              "Display name for this tab only.",
-              "仅更改本标签页内的显示名称。",
-            )}
+            {msg(t, "studio.displayNameForThisTabOnly")}
           </p>
           <div className="actions">
             <button type="button" onClick={close}>
-              {t("Cancel", "取消")}
+              {msg(t, "actions.cancel")}
             </button>
-            <button className="primary">{t("Save", "保存")}</button>
+            <button className="primary">{msg(t, "pane.save")}</button>
           </div>
         </form>
       </Popup>
@@ -1168,7 +1337,14 @@ function Overlays({
     const items = [
       ...options.map((e) => ({
         label: e.title,
-        detail: [e.projectName, e.session.profileId, e.session.activity]
+        detail: [
+          e.projectName,
+          agentNames[e.session.profileId as keyof typeof agentNames] ??
+            e.session.model,
+          d.branch.get(e.session.workspaceId),
+          activity(e, t),
+          accessLabel(e),
+        ]
           .filter(Boolean)
           .join(" · "),
         icon: "chat" as SymbolName,
@@ -1178,76 +1354,64 @@ function Overlays({
         ? []
         : [
             {
-              label: t("New session", "新建会话"),
+              label: msg(t, "pane.newSession"),
               detail: "Alt N",
               icon: "edit" as const,
               run: () => start(),
             },
             {
-              label: t("Add project", "添加项目"),
+              label: msg(t, "settings.addProject"),
               detail: "",
               icon: "addfolder" as const,
               run: () => menu("add"),
             },
-            action("inbox", t("Inbox", "收件箱"), () => menu("inbox")),
+            action("inbox", msg(t, "actions.inbox"), () => menu("inbox")),
             ...(pane
               ? [
                   local(
                     "permissions",
                     "shield",
-                    t("Session permissions", "会话权限"),
+                    msg(t, "pane.sessionPermissions"),
                   ),
                 ]
               : []),
             setting(
               "appearance",
               "sun",
-              t("Appearance and thinking display", "外观与思考显示"),
+              msg(t, "studio.appearanceAndThinkingDisplay"),
             ),
             ...(pane && focused
               ? [
                   local(
                     "context",
                     "gauge",
-                    t("Run details and context", "运行详情与上下文"),
+                    msg(t, "studio.runDetailsAndContext"),
                   ),
                   local(
                     "status",
                     "list",
-                    t(
-                      "Session capabilities and native commands",
-                      "会话能力与原生命令",
-                    ),
+                    msg(t, "studio.sessionCapabilitiesAndNativeCommands"),
                   ),
                   ...(pane.turn
-                    ? [
-                        local(
-                          "turn",
-                          "clock",
-                          t("This turn only", "仅本轮参数"),
-                        ),
-                      ]
+                    ? [local("turn", "clock", msg(t, "pane.thisTurnOnly"))]
                     : []),
                 ]
               : []),
-            setting("general", "settings", t("Settings", "打开设置")),
-            setting("servers", "monitor", t("Manage servers", "管理服务器")),
+            setting("general", "settings", msg(t, "studio.settings")),
+            setting("servers", "monitor", msg(t, "studio.manageServers")),
             setting(
               "policy",
               "shield",
-              t(
-                "Run policy · concurrency and approvals",
-                "运行策略 · 并发与审批",
-              ),
+              msg(t, "studio.runPolicyConcurrencyAndApprovals"),
             ),
-            setting("members", "user", t("Members and audit", "成员与审计")),
+            setting("members", "user", msg(t, "settings.membersAndAudit")),
             setting(
               "agents",
               "terminal",
-              t("Agent configuration and discovery", "Agent 配置与探测"),
+              msg(t, "studio.agentConfigurationAndDiscovery"),
             ),
-            setting("shortcuts", "keyboard", t("Shortcuts", "快捷键")),
-            action("moon", t("Toggle theme", "切换明暗主题"), () => {
+            setting("shortcuts", "keyboard", msg(t, "settings.shortcuts")),
+            action("moon", msg(t, "studio.toggleTheme"), () => {
               const next = {
                 ...look.value,
                 theme: document.documentElement.classList.contains("dark")
@@ -1261,7 +1425,7 @@ function Overlays({
               ? [
                   action(
                     "history",
-                    t("Restore native history", "恢复原生历史"),
+                    msg(t, "studio.restoreNativeHistory"),
                     () => {
                       if (focused && focused === d.second) d.swap();
                       d.showPanel("history");
@@ -1271,7 +1435,7 @@ function Overlays({
               : []),
             ...catalog.projects.map((p) => ({
               label: p.name,
-              detail: t("New session", "新建会话"),
+              detail: msg(t, "pane.newSession"),
               icon: "folder" as const,
               run: () => start(p),
             })),
@@ -1283,10 +1447,15 @@ function Overlays({
       <Popup
         kind="palette"
         c="palette"
-        title={t("Search", "搜索")}
+        title={msg(t, "inspector.search")}
         close={close}
         keys={(e) => {
-          if (!items.length) return;
+          if (
+            !items.length ||
+            !(e.target instanceof HTMLInputElement) ||
+            e.target.id !== "query"
+          )
+            return;
           if (e.key === "Enter") items[index]?.run(e.shiftKey);
           else if (["ArrowUp", "ArrowDown"].includes(e.key)) {
             const i =
@@ -1306,14 +1475,11 @@ function Overlays({
           <input
             id="query"
             autoComplete="off"
-            aria-label={t("Search", "搜索")}
+            aria-label={msg(t, "inspector.search")}
             placeholder={
               split
-                ? t("Choose a parallel session", "选择并排会话")
-                : t(
-                    "Search sessions, projects or actions…",
-                    "搜索会话、项目或操作…",
-                  )
+                ? msg(t, "studio.chooseAParallelSession")
+                : msg(t, "studio.searchSessionsProjectsOrActions")
             }
             value={query}
             onChange={(e) => {
@@ -1321,16 +1487,16 @@ function Overlays({
               move(0);
             }}
           />
-          <Tool icon="x" label={t("Close", "关闭")} onClick={close} />
+          <Tool icon="x" label={msg(t, "inspector.close")} onClick={close} />
         </div>
         <div className="results">
           {items.map((item, i) => (
             <Fragment key={i}>
               {!i && options.length > 0 && (
-                <Section>{t("Sessions", "会话")}</Section>
+                <Section>{msg(t, "studio.sessions")}</Section>
               )}
               {i === options.length && (
-                <Section>{t("Actions", "操作")}</Section>
+                <Section>{msg(t, "studio.actions")}</Section>
               )}
               <Option
                 icon={item.icon}
@@ -1342,16 +1508,13 @@ function Overlays({
             </Fragment>
           ))}
           {!items.length && (
-            <div className="info">
-              {t("No matching sessions", "没有匹配的会话")}
-            </div>
+            <div className="info">{msg(t, "studio.noMatchingSessions")}</div>
           )}
         </div>
         <div className="keys">
-          {t("↑ ↓ Select　↵ Open　", "↑ ↓ 选择　 ↵ 打开　")}
-          {!split &&
-            t("Shift ↵ Open alongside　", "Shift ↵ 并排打开　")}Esc{" "}
-          {t("Cancel", "取消")}
+          {msg(t, "studio.selectOpen")}
+          {!split && msg(t, "studio.shiftOpenAlongside")}Esc{" "}
+          {msg(t, "actions.cancel")}
         </div>
       </Popup>
     );
@@ -1360,7 +1523,7 @@ function Overlays({
   if (kind === "archive") {
     const list = entries.filter((e) => e.session.activity === "archived");
     return (
-      <Popup title={t("Archived sessions", "归档会话")} close={close}>
+      <Popup title={msg(t, "studio.archivedSessions")} close={close}>
         {list.length ? (
           list.map((e) => (
             <Option
@@ -1372,14 +1535,14 @@ function Overlays({
             />
           ))
         ) : (
-          <div className="info">{t("Nothing here yet", "暂无记录")}</div>
+          <div className="info">{msg(t, "studio.nothingHereYet")}</div>
         )}
       </Popup>
     );
   }
   return (
     <Popup
-      title={t("Options", "选项")}
+      title={msg(t, "studio.options")}
       anchor={anchor}
       kind="menu"
       close={close}
@@ -1390,8 +1553,8 @@ function Overlays({
             key={v}
             label={
               v === "all"
-                ? t("All projects", "所有项目")
-                : t("Active and waiting only", "只看进行中和待处理")
+                ? msg(t, "studio.allProjects")
+                : msg(t, "studio.activeAndWaitingOnly")
             }
             tail={tick(d.filter === v)}
             onClick={() => {
@@ -1400,23 +1563,36 @@ function Overlays({
             }}
           />
         ))}
-      {kind === "projects" && (
+      {(kind === "projects" || kind === "newProject") && (
         <>
           <Section>
-            {t("Choose project · New session", "选择项目 · 新建会话")}
+            {kind === "projects"
+              ? msg(t, "pane.switchProject")
+              : msg(t, "studio.chooseProjectNewSession")}
           </Section>
           {catalog.projects.map((p) => (
             <Option
               key={p.id}
               icon="folder"
               label={p.name}
-              onClick={() => start(p)}
+              detail={roots.get(p.id) ?? ""}
+              tail={tick(target?.id === p.id)}
+              onClick={() => {
+                const prior = entries.find(
+                  (e) =>
+                    e.project?.id === p.id && e.session.activity !== "archived",
+                );
+                if (kind === "projects" && target?.id === p.id) close();
+                else if (kind === "projects" && prior)
+                  void jump(prior.session.id);
+                else start(p);
+              }}
             />
           ))}
           {rule}
           <Option
             icon="addfolder"
-            label={t("Add project", "添加项目")}
+            label={msg(t, "settings.addProject")}
             onClick={() => menu("add")}
           />
         </>
@@ -1426,17 +1602,47 @@ function Overlays({
           <Section>
             {user.username} · {d.serverName}
           </Section>
+          {returnOrigin() && (
+            <Option
+              icon="monitor"
+              label={msg(t, "studio.returnTo") + " · " + returnOrigin()}
+              onClick={() => connect(returnOrigin()!, t)}
+            />
+          )}
+          {look.value.servers
+            ?.filter(
+              (item) =>
+                item.url !== returnOrigin() &&
+                destination(item.url, location.href) === item.url,
+            )
+            .map((item) => (
+              <Option
+                key={item.url}
+                icon="monitor"
+                label={item.name || item.url}
+                detail={item.url}
+                onClick={() => connect(item.url, t)}
+              />
+            ))}
           <Option
             icon="user"
-            label={t("Account and devices", "账号与设备")}
+            label={msg(t, "settings.accountAndDevices")}
             onClick={() => {
               close();
               d.configure("account");
             }}
           />
           <Option
+            icon="terminal"
+            label={msg(t, "agents.setup")}
+            onClick={() => {
+              close();
+              d.configure("agents");
+            }}
+          />
+          <Option
             icon="retry"
-            label={t("Refresh projects", "刷新项目")}
+            label={msg(t, "studio.refreshProjects")}
             onClick={() => {
               void d.refresh();
               close();
@@ -1444,7 +1650,7 @@ function Overlays({
           />
           <Option
             icon="monitor"
-            label={t("Servers", "服务器")}
+            label={msg(t, "settings.servers")}
             onClick={() => {
               close();
               d.configure("servers");
@@ -1452,24 +1658,30 @@ function Overlays({
           />
           <Option
             icon="settings"
-            label={t("Settings", "设置")}
+            label={msg(t, "settings.settings")}
             onClick={() => {
               close();
               d.configure("general");
             }}
           />
-          <Option
-            icon="chat"
-            label={t("中文", "English")}
-            onClick={() => {
-              look.save({ ...look.value, zh: !look.value.zh });
-              close();
-            }}
-          />
+          {languages
+            .filter((item) => item.id !== t.language)
+            .map((item) => (
+              <Option
+                key={item.id}
+                icon="chat"
+                label={item.name}
+                onClick={() => {
+                  const next = { ...look.value, language: item.id };
+                  if (!look.save(next)) look.choose(next);
+                  close();
+                }}
+              />
+            ))}
           {rule}
           <Option
             icon="back"
-            label={t("Sign out", "退出登录")}
+            label={msg(t, "settings.signOut")}
             onClick={() => {
               close();
               d.logout();
@@ -1482,12 +1694,12 @@ function Overlays({
           <Section>{target.name}</Section>
           <Option
             icon="edit"
-            label={t("New session", "新建会话")}
+            label={msg(t, "pane.newSession")}
             onClick={() => start(target)}
           />
           <Option
             icon="history"
-            label={t("Discover native history", "发现原生历史")}
+            label={msg(t, "studio.discoverNativeHistory")}
             onClick={() => {
               start(target);
               d.showPanel("history");
@@ -1495,12 +1707,12 @@ function Overlays({
           />
           <Option
             icon="folder"
-            label={t("Rename project", "重命名项目")}
+            label={msg(t, "studio.renameProject")}
             onClick={() => menu("renameProject", null, undefined, target)}
           />
           <Option
             icon="settings"
-            label={t("Manage projects and directories", "管理项目与目录")}
+            label={msg(t, "studio.manageProjectsAndDirectories")}
             onClick={() => {
               close();
               d.configure("projects");
@@ -1508,7 +1720,7 @@ function Overlays({
           />
           <Option
             icon="branch"
-            label={t("Branches and worktrees", "分支与工作树")}
+            label={msg(t, "inspector.branchesAndWorktrees")}
             onClick={() => {
               start(target);
               d.showPanel("trees");
@@ -1530,14 +1742,32 @@ function SessionMenu({ entry }: { entry: Entry }) {
     wait(true);
     try {
       const room = await snapshot(d.user, id);
+      if (room.active || room.handoff) {
+        toast(msg(t, "studio.finishTheActiveOperationFirst"));
+        return;
+      }
+      if (
+        room.archived &&
+        room.native?.provider === "acp" &&
+        !window.confirm(msg(t, "studio.verifyTheACPSessionBeforeReopening"))
+      )
+        return;
       await changeSession(d.user, room, {
         action: room.archived ? "reopen" : "archive",
       });
       await d.refresh();
       close();
-      if (sid === id) await jump(id);
+      if (sid === id) {
+        const next = room.archived
+          ? id
+          : d.entries.find(
+              (e) => e.session.id !== id && e.session.activity !== "archived",
+            )?.session.id;
+        if (next) await jump(next);
+        else d.start(entry.project);
+      } else if (d.second === id) d.pair(undefined);
     } catch {
-      toast(t("Check session access and refresh.", "请核对会话权限并刷新。"));
+      toast(msg(t, "studio.checkSessionAccessAndRefresh"));
     } finally {
       wait(false);
     }
@@ -1547,12 +1777,12 @@ function SessionMenu({ entry }: { entry: Entry }) {
       <Section>{entry.title}</Section>
       <Option
         icon="edit"
-        label={t("Rename", "重命名")}
+        label={msg(t, "studio.rename")}
         onClick={() => d.menu("renameSession", null, entry)}
       />
       <Option
         icon="pin"
-        label={pinned ? t("Unpin", "取消置顶") : t("Pin session", "置顶会话")}
+        label={pinned ? msg(t, "studio.unpin") : msg(t, "studio.pinSession")}
         onClick={() => {
           pin(pinned ? pins.filter((i) => i !== id) : [...pins, id]);
           close();
@@ -1562,24 +1792,25 @@ function SessionMenu({ entry }: { entry: Entry }) {
         icon="split"
         label={
           sid === id
-            ? t("Open another session alongside", "并排打开另一会话")
-            : t("Open alongside", "在旁边打开")
+            ? msg(t, "studio.openAnotherSessionAlongside")
+            : msg(t, "studio.openAlongside")
         }
         onClick={() => (sid === id ? d.menu("split") : jump(id, true))}
       />
       {entry.project && (
         <Option
           icon="plus"
-          label={t("New session in this project", "在此项目新建会话")}
+          label={msg(t, "studio.newSessionInThisProject")}
           onClick={() => d.start(entry.project)}
         />
       )}
       <Option
         icon="copy"
-        label={t("Copy link", "复制链接")}
+        label={msg(t, "studio.copyLink")}
         onClick={() => {
-          void navigator.clipboard.writeText(
+          void copyText(
             location.origin + location.pathname + "#session/" + id,
+            t,
           );
           close();
         }}
@@ -1588,7 +1819,7 @@ function SessionMenu({ entry }: { entry: Entry }) {
         <>
           <Option
             icon="user"
-            label={t("Sharing and permissions", "分享与权限")}
+            label={msg(t, "inspector.sharingAndPermissions")}
             onClick={async () => {
               if (sid !== id) await jump(id);
               d.showPanel("sharing");
@@ -1597,7 +1828,7 @@ function SessionMenu({ entry }: { entry: Entry }) {
           {entry.project && (
             <Option
               icon="history"
-              label={t("Restore native history", "恢复原生历史")}
+              label={msg(t, "studio.restoreNativeHistory")}
               onClick={() => {
                 d.start(entry.project);
                 d.showPanel("history");
@@ -1606,12 +1837,16 @@ function SessionMenu({ entry }: { entry: Entry }) {
           )}
           {rule}
           <Option
-            disabled={pending}
+            disabled={
+              pending ||
+              !!phase(entry.session.activity) ||
+              entry.session.activity === "unknown"
+            }
             icon="archive"
             label={
               entry.session.activity === "archived"
-                ? t("Reopen", "取消归档")
-                : t("Archive", "归档会话")
+                ? msg(t, "pane.reopen")
+                : msg(t, "studio.archive")
             }
             onClick={archive}
           />
@@ -1655,14 +1890,8 @@ function Folders() {
       if (!ctl.signal.aborted)
         fail(
           e instanceof Failure && e.status === 403
-            ? t(
-                "Permission denied. Choose another directory.",
-                "没有访问这个目录的权限。请选择其他目录。",
-              )
-            : t(
-                "Check the path under the server project root and try again.",
-                "请检查服务器项目根目录下的路径后重试。",
-              ),
+            ? msg(t, "studio.permissionDeniedChooseAnotherDirectory")
+            : msg(t, "studio.checkThePathUnderTheServerProject"),
         );
     } finally {
       if (!ctl.signal.aborted) wait(false);
@@ -1678,7 +1907,7 @@ function Folders() {
   const first = path.includes("/") ? undefined : rows[0];
   const next = first?.path ?? path.trim().replace(/\/+$/, "");
   return (
-    <Popup title={t("Add project", "添加项目")} close={close} busy={busy}>
+    <Popup title={msg(t, "settings.addProject")} close={close} busy={busy}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -1691,14 +1920,11 @@ function Folders() {
         </p>
         <input
           autoComplete="off"
-          aria-label={t("Project directory", "项目目录")}
+          aria-label={msg(t, "inspector.projectDirectory")}
           id="path"
           className="field"
           value={path}
-          placeholder={t(
-            "Search or enter a relative path",
-            "搜索目录，或粘贴相对路径",
-          )}
+          placeholder={msg(t, "studio.searchOrEnterARelativePath")}
           onChange={(e) => {
             typed.current++;
             edit(e.target.value);
@@ -1707,13 +1933,13 @@ function Folders() {
         />
         <details>
           <summary className="small mute">
-            {t("Project name", "项目名称")} ·{" "}
+            {msg(t, "studio.projectName")} ·{" "}
             {alias.trim() || next.split("/").at(-1) || location.host}
           </summary>
           <input
             className="field"
             value={alias}
-            aria-label={t("Project name", "项目名称")}
+            aria-label={msg(t, "studio.projectName")}
             onChange={(e) => rename(e.target.value)}
             placeholder={next.split("/").at(-1)}
           />
@@ -1721,9 +1947,7 @@ function Folders() {
         <div id="error" className="red small" role="alert">
           {error}
         </div>
-        <Section>
-          {t("Choose a directory to start a session", "选择目录并开始会话")}
-        </Section>
+        <Section>{msg(t, "studio.chooseADirectoryToStartASession")}</Section>
         <div id="dirs" className="scroll" style={{ maxHeight: "32dvh" }}>
           {dir?.path && (
             <Option
@@ -1743,7 +1967,7 @@ function Folders() {
               />
               <Tool
                 icon="right"
-                label={t("Browse ", "浏览 ") + r.name}
+                label={msg(t, "studio.browse") + r.name}
                 onClick={() => visit(r.path)}
               />
             </div>
@@ -1753,22 +1977,19 @@ function Folders() {
           ) : (
             !rows.length && (
               <div className="info">
-                {t(
-                  "Press Enter to use the path above.",
-                  "按 Enter 使用上方的自定义目录。",
-                )}
+                {msg(t, "studio.pressEnterToUseThePathAbove")}
               </div>
             )
           )}
         </div>
         <div className="actions">
           <button type="button" onClick={close} disabled={busy}>
-            {t("Cancel", "取消")}
+            {msg(t, "actions.cancel")}
           </button>
           <button className="primary" disabled={!next || busy}>
             {first
-              ? t("Open ", "打开 ") + first.name
-              : t("Open directory", "打开此目录")}
+              ? msg(t, "studio.open") + first.name
+              : msg(t, "studio.openDirectory")}
           </button>
         </div>
       </form>

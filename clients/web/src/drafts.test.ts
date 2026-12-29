@@ -176,7 +176,12 @@ test("scoped recovery retains versions and upload receipts without persisting de
     sha256: "c".repeat(64),
     version: "d".repeat(64),
   };
-  const inputs = { ...emptyInputs, items: [local, project], effort: "high" };
+  const inputs = {
+    ...emptyInputs,
+    items: [local, project],
+    effort: "high",
+    modelForTurn: "fixture/other",
+  };
   saved.save({ composition: { ...saved.data.composition, inputs } });
   expect([...storage].join("")).not.toContain(local[deviceBytes]);
   const same = drafts.open(room).data.composition.inputs;
@@ -206,9 +211,35 @@ test("scoped recovery retains versions and upload receipts without persisting de
   expect(saved.data.composition.submitted?.turnId).toBe("first");
   expect(saved.receipt?.files).toEqual([
     { project: false, name: "same.txt", digest: local.sha256 },
-    { project: true, name: project.path, digest: project.version },
+    {
+      project: true,
+      name: project.path,
+      digest: project.sha256,
+      version: project.version,
+    },
   ]);
   const restored = new Drafts(identity).open(room);
+  expect(restored.receipts.get("first")).toEqual(saved.receipt);
+  expect(restored.data.records?.[0]?.inputs).toMatchObject({
+    modelForTurn: "fixture/other",
+    effort: "high",
+  });
+  saved.save({ elapsed: { turnId: "first", seconds: 2 } });
+  expect(new Drafts(identity).open(room).data.elapsed).toEqual({
+    turnId: "first",
+    seconds: 2,
+  });
+  expect(
+    new Drafts(identity).open({ ...room, bindingId: "different" }).data.elapsed,
+  ).toBeUndefined();
+  expect(restored.data.records?.[0]?.inputs.items[0]).toMatchObject({
+    upload: null,
+  });
+  expect([...storage].join("")).not.toContain(local[deviceBytes]);
+  expect(
+    new Drafts(identity).open({ ...room, bindingId: "different" }).receipts
+      .size,
+  ).toBe(0);
   const after = recover(restored.data.composition).composition!;
   expect(after.draft).toBe("newer work");
   expect(after.submitted).toBeNull();

@@ -78,3 +78,19 @@ test("conflicting evidence stays unknown, and history can continue after an empt
     }),
   ).toThrow();
 });
+
+test("text pages use server line metadata with monotone previous offsets", () => {
+  const file = { kind: "file", path: "file", offset: 7 } as const;
+  const page = {
+    kind: "text",
+    size: 8,
+    text: "w",
+    offset: 7,
+    firstLine: 3,
+    previousOffset: 5,
+    nextOffset: null,
+  };
+  expect(parseReview(file, page)).toMatchObject({ firstLine: 3, previous: 5 });
+  expect(() => parseReview(file, { ...page, firstLine: 0 })).toThrow();
+  expect(() => parseReview(file, { ...page, previousOffset: 7 })).toThrow();
+});

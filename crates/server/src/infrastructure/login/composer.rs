@@ -394,8 +394,8 @@ pub(super) async fn prepare(
         )
         && !matches!(&action,Action::Message { parts, effort, .. }
         if (effort.is_some() || !parts.is_empty())
-        && (effort.is_none() || matches!(plan.scope.provider, Provider::Claude | Provider::Pi|Provider::Rpi))
-        && (matches!(plan.scope.provider,Provider::Pi|Provider::Rpi) || parts.iter().all(|part| matches!(part,Selection::Project{..}))))
+        && (effort.is_none() || plan.scope.provider.project_input())
+        && (plan.scope.provider.device_input() || parts.iter().all(|part| matches!(part,Selection::Project{..}))))
     {
         return Err(Error::Unsupported);
     }

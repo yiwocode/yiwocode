@@ -3,6 +3,8 @@ import { Failure, request, type Identity } from "./api";
 import type { Snapshot } from "./sessions";
 
 type Policy = {
+  sid: string;
+  bindingId: string;
   version: number;
   revision: number;
   policy: number;
@@ -47,6 +49,8 @@ function parse(data: Record<string, unknown>, state: Snapshot): Policy {
   )
     throw new Failure(0);
   return {
+    sid: state.sid,
+    bindingId: state.bindingId,
     version,
     revision,
     policy,
@@ -58,18 +62,33 @@ function parse(data: Record<string, unknown>, state: Snapshot): Policy {
     pending,
   };
 }
-export function useGrants(user: Identity, state: Snapshot, ready: boolean) {
-  const [current, set] = useState<Policy>();
-  const [uncertain, warn] = useState(false);
+export function useGrants(
+  user: Identity,
+  state: Snapshot,
+  ready: boolean,
+  supported?: boolean | "waiting",
+) {
+  const [loaded, set] = useState<Policy>();
+  const [issue, recordIssue] = useState<{
+    scope: string;
+    kind: "unsupported" | "unverified" | "failed" | "uncertain";
+  }>();
   const [busy, wait] = useState(false);
   const [retry, reload] = useState(0);
-  const [failed, fail] = useState(false);
   const { sid, bindingId, revision, controls } = state;
+  const current =
+    loaded?.sid === sid && loaded.bindingId === bindingId ? loaded : undefined;
   const url = "sessions/" + sid + "/read-grants";
+  const scope = JSON.stringify([sid, bindingId, revision, supported]);
+  // The caller supplies the live, binding-scoped offer. Older servers can
+  // answer the read-only probe directly when that field is absent.
   const enabled =
-    state.native?.provider === "pi" && !state.archived && !state.shared;
+    (supported !== false && supported !== "waiting") ||
+    !!current?.workspace ||
+    !!current?.file;
+  const problem = issue?.scope === scope ? issue.kind : undefined;
   useEffect(() => {
-    if (!enabled || busy) return;
+    if (!enabled || busy || problem) return;
     const abort = new AbortController();
     async function read() {
       try {
@@ -88,12 +107,21 @@ export function useGrants(user: Identity, state: Snapshot, ready: boolean) {
           set((old) =>
             JSON.stringify(old) === JSON.stringify(data) ? old : data,
           );
-          warn(false);
-          fail(false);
+          recordIssue(undefined);
         }
-      } catch {
+      } catch (error) {
         if (!abort.signal.aborted) {
-          fail(true);
+          const status = error instanceof Failure ? error.status : 0;
+          const legacy = supported === undefined && !current;
+          recordIssue({
+            scope,
+            kind:
+              legacy && [404, 422].includes(status)
+                ? "unsupported"
+                : legacy && status === 403
+                  ? "unverified"
+                  : "failed",
+          });
           set(undefined);
         }
       }
@@ -109,12 +137,12 @@ export function useGrants(user: Identity, state: Snapshot, ready: boolean) {
       window.removeEventListener("focus", refresh);
       clearInterval(timer);
     };
-  }, [enabled, url, bindingId, revision, user, controls.approval, busy, retry]);
+  }, [enabled, scope, url, user, controls.approval, busy, retry, problem]);
   const live = ready && !busy && current && current.revision === revision;
   async function change(mode: Mode) {
     if (!current || !live) return;
     wait(true);
-    warn(false);
+    recordIssue(undefined);
     try {
       const { version, policy, project, acl } = current;
       const data = await request(
@@ -138,19 +166,27 @@ export function useGrants(user: Identity, state: Snapshot, ready: boolean) {
       set(next);
     } catch {
       set(undefined);
-      warn(true);
+      recordIssue({ scope, kind: "uncertain" });
     } finally {
       wait(false);
     }
   }
   return {
-    current,
-    live,
-    uncertain,
+    current: enabled && current?.revision === revision ? current : undefined,
+    live: enabled && live,
     change,
     busy,
-    failed,
-    enabled,
-    retry: () => reload((n) => n + 1),
+    uncertain: problem === "uncertain",
+    failed: problem === "failed",
+    unverified: problem === "unverified",
+    checking:
+      !problem &&
+      ((supported === "waiting" && !current) ||
+        (enabled && (!current || current.revision !== revision))),
+    enabled: enabled && problem !== "unsupported" && problem !== "unverified",
+    retry: () => {
+      recordIssue(undefined);
+      reload((n) => n + 1);
+    },
   };
 }
