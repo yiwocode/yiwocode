@@ -1,6 +1,5 @@
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import type { claudeSession } from "./claudeSession";
-import type { Copy } from "./Access";
 import { agents, type turn } from "./structured";
 
 function enrollPage(t: Copy) {

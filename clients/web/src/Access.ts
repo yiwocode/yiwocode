@@ -1,11 +1,6 @@
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import { useRef, useState, type FormEvent } from "react";
 import { record, request, text, type Login } from "./api";
-
-export type Copy = ((en: string, zh: string) => string) & {
-  language?: import("./i18n").Language;
-  locale?: string;
-};
 
 function factor(raw: string) {
   return /^\d{6}$/.test(raw) ? { code: raw } : { recoveryCode: raw };

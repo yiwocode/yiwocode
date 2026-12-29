@@ -1,6 +1,6 @@
 import { authenticator } from "./Access";
 import { AgentHub } from "./AgentHub";
-import { msg } from "./i18n";
+import { msg, type Message } from "./i18n";
 import { languages, preference, region } from "./i18n";
 import { workspaces } from "./sessions";
 import { connect } from "./servers";
@@ -504,10 +504,10 @@ function Defaults({ project }: { project: Target }) {
   const { user, t, starts, serverName, start } = useStudio(),
     look = useLook(),
     pref = look.value.preferred;
-  const [agent, choose] = useState<Provider>(
-      providers.find((p) => p === (pref?.agent ?? look.value.agents?.[0])) ??
-        providers[0]!,
-    ),
+  const current =
+    providers.find((p) => p === (pref?.agent ?? look.value.agents?.[0])) ??
+    providers[0];
+  const [agent, choose] = useState<Provider>(current),
     [editing, showProfile] = useState<Profile>(),
     [retry, refresh] = useState(0);
   const report = useLoad(
@@ -686,7 +686,7 @@ function Defaults({ project }: { project: Target }) {
           key={provider}
           provider={provider}
           project={project}
-          current={pref?.agent ?? "codex"}
+          current={current}
           activate={(id, effort) => {
             requestDefault(undefined);
             choose(provider);
@@ -1560,6 +1560,15 @@ function Audit() {
     JSON.stringify([cursor, version]),
   );
   const view = result?.value;
+  function label(code: string) {
+    const key = "audit." + code;
+    if (key !== "audit.other" && Object.hasOwn(t.strings, key))
+      return msg(
+        t,
+        key as Exclude<Extract<Message, `audit.${string}`>, "audit.other">,
+      );
+    return msg(t, "audit.other", { code });
+  }
   return (
     <>
       <h3>{msg(t, "settings.auditLog")}</h3>
@@ -1581,8 +1590,8 @@ function Audit() {
             <details key={item.id}>
               <summary>
                 <Pref
-                  name={item.action}
-                  help={item.decision + " · " + item.reason}
+                  name={label(item.action)}
+                  help={label(item.decision) + " · " + label(item.reason)}
                 >
                   <small>{new Date(item.at).toLocaleString(region(t))}</small>
                 </Pref>
@@ -2003,7 +2012,9 @@ function DisplayPreference() {
   const mode = value.thinking,
     open = mode === "fixed" ? !expanded : expanded;
   const status = mode === "status";
-  const agent = providers.find((k) => k === value.preferred?.agent);
+  const agent = providers.find(
+    (k) => k === (value.preferred?.agent ?? value.agents?.[0]),
+  );
   const content = msg(t, "settings.thinkingContentAppearsHereWhenTheAgent");
   const hint =
     mode === "fixed"

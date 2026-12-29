@@ -1,3 +1,4 @@
+import { translator, languages } from "./i18n";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Usage } from "./DisplayPanel";
@@ -169,7 +170,7 @@ test("context share hides floating point noise without reporting a tiny share as
     windowMs: undefined,
   }));
   const html = renderToStaticMarkup(
-    createElement(Usage, { items, t: (en) => en }),
+    createElement(Usage, { items, t: translator(languages[0]) }),
   );
   expect(html).toContain("0.1264 %");
   expect(html).toContain("&lt;0.0001 %");

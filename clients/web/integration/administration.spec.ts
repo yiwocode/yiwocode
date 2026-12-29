@@ -35,14 +35,14 @@ test("member changes reach another browser and the same page shows their audit",
       await expect(member.locator(".project")).toHaveCount(after ? 1 : 0);
     }
     await expect(
-      page.getByText("project.revoke", { exact: true }).first(),
+      page.getByText("Revoke project access", { exact: true }).first(),
     ).toBeVisible();
     await button(page, "Manage account · member").click();
     await page.getByLabel("Role", { exact: true }).selectOption("Viewer");
     await page.getByLabel("Current password").fill("fixture-password");
     await button(page, "Confirm").click();
     await expect(
-      page.getByText("account.role", { exact: true }).first(),
+      page.getByText("Change account role", { exact: true }).first(),
     ).toBeVisible();
     await member.close();
     member = await browser.newPage();

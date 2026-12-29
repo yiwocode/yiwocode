@@ -1,6 +1,5 @@
-import { msg } from "./i18n";
+import { msg, type Copy, protocolHint } from "./i18n";
 import { codexCommands } from "./structured";
-import type { Copy } from "./Access";
 import { inspections } from "./claudeSession";
 
 const labels = new Map<
@@ -89,7 +88,7 @@ export function describeCommand(
       (e) => e.name === name && codexHas(e.feature),
     );
     if (routes.length)
-      return routes.map((e) => t(e.hint.en, e.hint.zh)).join(" · ");
+      return routes.map((e) => protocolHint(t, e.hint)).join(" · ");
   }
   if (name === "tree") return msg(t, "commandcopy.sessionTreeAndCurrentEntry");
   const label = labels.get(name);

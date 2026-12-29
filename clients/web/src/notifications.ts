@@ -159,11 +159,23 @@ export async function destination(
   return live ? room : null;
 }
 
-export function pendingEntries(entries: Entry[], unread: Alert[]) {
-  return entries.filter(
+export function pendingItems(entries: Entry[], unread: Alert[]) {
+  // Keep the newest historical notice per session. Independent account
+  // notices and the full activity stream retain their individual identities.
+  const counts = new Map<string, number>();
+  const alerts = unread.filter((item) => {
+    if (!item.target) return true;
+    const sid = item.target.sid;
+    const count = counts.get(sid) ?? 0;
+    counts.set(sid, count + 1);
+    return !count;
+  });
+  const sessions = entries.filter(
     (e) =>
-      phase(e.session.activity) === "requests" ||
-      ((e.unread || e.session.activity === "unknown") &&
-        !unread.some((item) => item.target?.sid === e.session.id)),
+      !counts.has(e.session.id) &&
+      (phase(e.session.activity) === "requests" ||
+        e.unread ||
+        e.session.activity === "unknown"),
   );
+  return { alerts, sessions, counts };
 }

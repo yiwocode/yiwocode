@@ -66,7 +66,7 @@ export function useGrants(
   user: Identity,
   state: Snapshot,
   ready: boolean,
-  supported?: boolean,
+  supported?: boolean | "waiting",
 ) {
   const [loaded, set] = useState<Policy>();
   const [uncertain, warn] = useState(false);
@@ -82,11 +82,15 @@ export function useGrants(
   // The caller supplies the live, binding-scoped offer. Older servers can
   // answer the read-only probe directly when that field is absent.
   const enabled =
-    supported !== false || !!current?.workspace || !!current?.file;
+    (supported !== false && supported !== "waiting") ||
+    !!current?.workspace ||
+    !!current?.file;
+  const [forbidden, refuse] = useState("");
+  const unverified = supported === undefined && forbidden === scope && !current;
   const knownUnsupported =
     supported === undefined && denied === scope && !current;
   useEffect(() => {
-    if (!enabled || busy || denied === scope) return;
+    if (!enabled || busy || unverified || denied === scope) return;
     const abort = new AbortController();
     async function read() {
       try {
@@ -116,6 +120,12 @@ export function useGrants(
             !current
           )
             deny(scope);
+          if (
+            error instanceof Failure &&
+            error.status === 403 &&
+            supported === undefined
+          )
+            refuse(scope);
           fail(true);
           set(undefined);
         }
@@ -132,7 +142,17 @@ export function useGrants(
       window.removeEventListener("focus", refresh);
       clearInterval(timer);
     };
-  }, [enabled, scope, url, user, controls.approval, busy, retry, denied]);
+  }, [
+    enabled,
+    scope,
+    url,
+    user,
+    controls.approval,
+    busy,
+    retry,
+    denied,
+    unverified,
+  ]);
   const live = ready && !busy && current && current.revision === revision;
   async function change(mode: Mode) {
     if (!current || !live) return;
@@ -173,9 +193,17 @@ export function useGrants(
     change,
     busy,
     failed,
-    enabled: enabled && !knownUnsupported,
+    unverified,
+    checking:
+      (supported === "waiting" && !current) ||
+      (enabled &&
+        !knownUnsupported &&
+        !unverified &&
+        (!current || current.revision !== revision || failed || uncertain)),
+    enabled: enabled && !knownUnsupported && !unverified,
     retry: () => {
       deny("");
+      refuse("");
       reload((n) => n + 1);
     },
   };

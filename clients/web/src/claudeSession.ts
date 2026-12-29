@@ -1,4 +1,4 @@
-import { msg } from "./i18n";
+import { msg, type Copy, protocolHint } from "./i18n";
 import shortcuts from "../../../crates/protocol/src/native/shortcuts.json";
 import { builtins } from "./claudeBuiltins";
 import { guide } from "./claudeGuide";
@@ -6,7 +6,6 @@ import { settings } from "./claudeSettings";
 import { fetchPage, skills, styles, validMcp } from "./structured";
 import { record, text } from "./api";
 import { check, nativeModel } from "./sessions";
-import type { Copy } from "./Access";
 
 function count(value: unknown, maximum: number) {
   check(
@@ -771,7 +770,7 @@ function listingRows(
       add(msg(t, "claudesession.inspectionOnlyUseTheComposerMenuFor"));
       for (const name of data.names) {
         const notice = shortcuts.notices.find((entry) => entry.name === name);
-        add(notice ? name + " · " + t(notice.en, notice.zh) : name);
+        add(notice ? name + " · " + protocolHint(t, notice) : name);
       }
       break;
     case "mcpDisabled":

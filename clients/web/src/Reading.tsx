@@ -1,5 +1,4 @@
-import { msg } from "./i18n";
-import type { Copy } from "./Access";
+import { msg, type Copy } from "./i18n";
 import type { Tool as Run } from "./messages";
 import type { ReactNode } from "react";
 import { memo, useState } from "react";

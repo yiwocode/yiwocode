@@ -1,4 +1,4 @@
-import { msg } from "./i18n";
+import { msg, type Copy, translator, languages } from "./i18n";
 import {
   createContext,
   useContext,
@@ -12,10 +12,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type SymbolName } from "./Symbols";
-import type { Copy } from "./Access";
 import type { usePresentation } from "./presentation";
 
-export const Locale = createContext<Copy>((en) => en);
+export const Locale = createContext<Copy>(translator(languages[0]));
 export const useText = () => useContext(Locale);
 export const Appearance = createContext<ReturnType<
   typeof usePresentation
@@ -221,6 +220,7 @@ export function Popup({
           !keys &&
           (e.key === "ArrowUp" || e.key === "ArrowDown") &&
           !(
+            e.target instanceof HTMLInputElement ||
             e.target instanceof HTMLTextAreaElement ||
             e.target instanceof HTMLSelectElement
           )

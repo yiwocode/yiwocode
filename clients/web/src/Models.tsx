@@ -1,5 +1,5 @@
 import { useStudio } from "./Studio";
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import {
   useImperativeHandle,
   useEffect,
@@ -16,7 +16,6 @@ import {
   type Profile,
 } from "./native";
 import type { Identity } from "./api";
-import type { Copy } from "./Access";
 import { reason } from "./Capabilities";
 import { Glyph, Icon, providers, spacer, down } from "./Symbols";
 import {

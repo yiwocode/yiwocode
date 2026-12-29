@@ -1,3 +1,4 @@
+import { report } from "./capabilities";
 import { expect, test } from "@playwright/test";
 import { preview } from "vite";
 
@@ -47,6 +48,7 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
     actor: { actorId: "1".repeat(32), clientKind: "web" },
     execution: binding,
   };
+  let verified = false;
   const events: object[] = [],
     messages: object[] = [],
     commands: { type: string; payload: object }[] = [];
@@ -94,6 +96,12 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
       const list = (items: object[]) =>
         route.fulfill({ json: { items, nextCursor: null } });
       if (path === "auth/browser") return route.fulfill({ json: identity });
+      if (path.endsWith("/capabilities")) {
+        const offer = report(binding, session.id, revision, state || "idle");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        verified = true;
+        return route.fulfill({ json: offer });
+      }
       if (path === "projects") return list([project]);
       if (path.endsWith("/workspaces"))
         return list([{ id: project.workspaceId, execute: true }]);
@@ -205,6 +213,7 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
       if (path.includes("/commands/") && receipt)
         return route.fulfill({ json: receipt });
       if (path.endsWith("/commands")) {
+        if (!commands.length) expect(verified).toBe(true);
         commands.push(body);
         if (body.expectedRevision !== revision)
           return route.fulfill({ status: 409 });

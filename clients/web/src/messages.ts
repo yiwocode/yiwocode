@@ -1,6 +1,5 @@
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import type { Timeline } from "./replay";
-import type { Copy } from "./Access";
 export function result(event: Stream, t: Copy, agent: string) {
   if (
     event.permissionDenied &&

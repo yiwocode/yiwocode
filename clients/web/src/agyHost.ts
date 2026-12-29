@@ -1,7 +1,6 @@
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import { record, text } from "./api";
 import { check } from "./sessions";
-import type { Copy } from "./Access";
 
 function inventory(value: unknown) {
   if (value === null) return null;

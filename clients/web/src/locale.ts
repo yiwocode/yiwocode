@@ -1,6 +1,5 @@
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import { region } from "./i18n";
-import type { Copy } from "./Access";
 
 const local = (locale: string) =>
   new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium" });

@@ -1,4 +1,4 @@
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import { parseComposer } from "./native";
 import { inspections } from "./claudeSession";
 import { useEffect, useRef, useState } from "react";
@@ -9,7 +9,6 @@ import {
   rows as parseRows,
   type Snapshot,
 } from "./sessions";
-import type { Copy } from "./Access";
 import { agyHost } from "./agyHost";
 import { promptResources, type PromptResource } from "./promptResource";
 import { sessionTree } from "./sessionTree";

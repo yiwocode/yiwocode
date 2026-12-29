@@ -1,6 +1,5 @@
 import { ThinkingChoices } from "./Models";
-import { msg } from "./i18n";
-import type { Copy } from "./Access";
+import { msg, type Copy } from "./i18n";
 import { errorHint } from "./locale";
 import { executionLog, copyText, printable } from "./Reading";
 import * as reviewed from "./reviewedIndex";
@@ -2203,14 +2202,38 @@ function History({ project }: { project: Target }) {
   );
 }
 function Members({ c }: { c: Conversation }) {
-  const { t, user } = useStudio(),
+  const { t, user, entries } = useStudio(),
+    [proposal, review] = useState<{
+      action: "grant" | "revoke";
+      name: string;
+      revision: number;
+      sid: string;
+    }>(),
+    [issue, fail] = useState<number>(),
     [revision, reload] = useState(0),
     [target, edit] = useState(""),
     [pending, wait] = useState(false);
-  const result = useLoad(() => viewers(user, c.state.sid), String(revision));
+  const result = useLoad(
+    () => viewers(user, c.state.sid),
+    c.state.sid + ":" + revision,
+  );
   const list = result?.value;
-  async function update(action: "grant" | "revoke", name: string) {
-    if (!list || pending) return;
+  const sid = c.state.sid;
+  function propose(action: "grant" | "revoke", name: string) {
+    if (list && !pending)
+      review({ action, name, revision: list.revision, sid });
+  }
+  async function update() {
+    if (
+      !proposal ||
+      !list ||
+      pending ||
+      proposal.sid !== sid ||
+      proposal.revision !== list.revision
+    )
+      return;
+    const { action, name } = proposal;
+    fail(undefined);
     wait(true);
     try {
       await changeSession(user, c.state, {
@@ -2218,46 +2241,131 @@ function Members({ c }: { c: Conversation }) {
         target: name,
         revision: list.revision,
       });
-      edit("");
-    } catch {
-      toast(msg(t, "inspector.couldNotVerifyAccessCheckTheUpdated"));
+      if (action === "grant") edit("");
+    } catch (error) {
+      fail(error instanceof Failure ? error.status : 0);
     } finally {
+      review(undefined);
       wait(false);
       reload((n) => n + 1);
     }
   }
   return (
     <>
+      {issue !== undefined && (
+        <p role="alert" className="banner red">
+          {msg(
+            t,
+            issue === 404
+              ? "inspector.shareUnavailable"
+              : issue === 409
+                ? "inspector.shareConflict"
+                : issue === 403
+                  ? "inspector.shareDenied"
+                  : "inspector.couldNotVerifyAccessCheckTheUpdated",
+          )}
+        </p>
+      )}
       {list ? (
         <>
+          <strong role="status">
+            {list.members.length
+              ? msg(t, "inspector.sharedWith", { count: list.members.length })
+              : msg(t, "inspector.privateSession")}
+          </strong>
           <p>
             {msg(t, "inspector.readersCanSeeThisConversationIncludingEarlier")}
           </p>
           <input
             className="field"
             placeholder={msg(t, "inspector.memberID")}
+            aria-label={msg(t, "inspector.memberID")}
+            aria-describedby="memberHint"
             value={target}
-            onChange={(e) => edit(e.target.value)}
+            disabled={pending}
+            onChange={(e) => {
+              fail(undefined);
+              edit(e.target.value);
+            }}
           />
+          <p id="memberHint" className="small mute">
+            {msg(t, "inspector.memberHint")}
+          </p>
           <button
             className="primary"
             disabled={
               pending || !validMember(target) || list.members.includes(target)
             }
-            onClick={() => update("grant", target)}
+            onClick={() => propose("grant", target)}
           >
             {msg(t, "inspector.shareReadOnly")}
           </button>
+          {proposal &&
+            proposal.sid === sid &&
+            proposal.revision === list.revision && (
+              <Popup
+                title={msg(
+                  t,
+                  proposal.action === "grant"
+                    ? "inspector.confirmShare"
+                    : "inspector.confirmRevoke",
+                )}
+                busy={pending}
+                close={() => review(undefined)}
+              >
+                <p className="shareTarget">
+                  <bdi>
+                    {entries.find((e) => e.session.id === sid)?.title ?? sid}
+                  </bdi>
+                  <bdi>{proposal.name}</bdi>
+                  {msg(
+                    t,
+                    list.controls.has(proposal.name)
+                      ? "inspector.control"
+                      : "inspector.readOnly",
+                  )}
+                </p>
+                <p>
+                  {msg(
+                    t,
+                    proposal.action === "grant"
+                      ? "inspector.shareNotice"
+                      : "inspector.revokeNotice",
+                  )}
+                </p>
+                <div className="row">
+                  <button disabled={pending} onClick={() => review(undefined)}>
+                    {msg(t, "actions.cancel")}
+                  </button>
+                  <button
+                    disabled={pending}
+                    className={
+                      proposal.action === "grant" ? "primary" : "red border"
+                    }
+                    onClick={update}
+                  >
+                    {msg(
+                      t,
+                      proposal.action === "grant"
+                        ? "inspector.confirmShare"
+                        : "inspector.confirmRevoke",
+                    )}
+                  </button>
+                </div>
+              </Popup>
+            )}
           {list.members.map((m) => (
-            <div className="row" key={m}>
-              <bdi className="grow">{m}</bdi>
-              {list.controls.has(m)
-                ? msg(t, "inspector.control")
-                : msg(t, "inspector.readOnly")}
+            <div className="shareMember" key={m}>
+              <bdi>{m}</bdi>
+              <span className="small mute">
+                {list.controls.has(m)
+                  ? msg(t, "inspector.control")
+                  : msg(t, "inspector.readOnly")}
+              </span>
               <button
                 className="red"
                 disabled={pending}
-                onClick={() => update("revoke", m)}
+                onClick={() => propose("revoke", m)}
               >
                 {msg(t, "inspector.revoke")}
               </button>

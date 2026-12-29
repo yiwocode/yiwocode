@@ -1,4 +1,4 @@
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import { patchStats } from "./lineReview";
 import { Icon, more } from "./Symbols";
 export type Anchor = {
@@ -21,20 +21,15 @@ export type Anchor = {
   file?: string;
 };
 import type { Timeline } from "./replay";
-import type { Copy } from "./Access";
 export function ReplyChanges({
   activity,
   latest,
-  reopen,
   locate,
-  href,
   t,
 }: {
   activity: Timeline["activity"];
   latest: string | undefined;
-  href: string;
-  locate?: (turn: string, path: string) => void;
-  reopen?: () => void;
+  locate: (turn: string, path?: string) => void;
   t: Copy;
 }) {
   if (!latest || !/^[0-9a-f]{32}$/.test(latest)) return null;
@@ -67,16 +62,11 @@ export function ReplyChanges({
     paths.push(path.replace(/\t+$/, ""));
   }
   if (!files[0]) return null;
-  const url = href + report.turnId;
-  function review() {
-    if (location.hash === url && reopen) reopen();
-    else location.hash = url;
-  }
   return (
     <div className="card">
       <div className="between">
         <b>{paths.length + msg(t, "linereview.filesChanged")}</b>
-        <button className="small" onClick={review}>
+        <button className="small" onClick={() => locate(latest)}>
           {msg(t, "linereview.viewChanges")}
           {more}
         </button>
@@ -90,8 +80,7 @@ export function ReplyChanges({
             title={excerpt}
             key={i}
             onClick={() => {
-              locate?.(report.turnId!, path);
-              review();
+              locate(latest, path);
             }}
           >
             {path.endsWith(".ts") ? (

@@ -76,5 +76,5 @@ export function useInbox(user: Identity, open: () => void, showing: boolean) {
       active?.close();
     };
   }, [user, mode, title, showing]);
-  return { mode, alerts, toggle };
+  return { mode, alerts, toggle, badge };
 }

@@ -3,7 +3,7 @@ import { msg } from "./i18n";
 import { region } from "./i18n";
 import { localTime } from "./locale";
 import { agentNames } from "./native";
-import { pendingEntries } from "./notifications";
+import { pendingItems } from "./notifications";
 import { printable } from "./Reading";
 import { Failure } from "./api";
 import { useRef, useState, useEffect, useLayoutEffect } from "react";
@@ -464,7 +464,8 @@ export function Thinking({ c }: { c: Conversation }) {
   );
 }
 export function Inbox() {
-  const { user, t, close, jump, entries, markSeen, configure } = useStudio();
+  const { user, t, close, jump, entries, markSeen, configure, inbox } =
+    useStudio();
   const [all, showAll] = useState(false);
   const [page, set] = useState<InboxPage>(),
     [ctl] = useState(() => new AbortController()),
@@ -477,6 +478,7 @@ export function Inbox() {
     try {
       const result = await list(user, cursor, ctl.signal);
       if (current !== version.current) return;
+      if (!cursor) inbox.badge(result.items.filter((item) => !item.read));
       set(result);
       showOlder(!!cursor);
     } catch (error) {
@@ -534,14 +536,18 @@ export function Inbox() {
   // Unread prompts are historical events. Only current session activity can
   // identify a waiting session. Opening the alert verifies the precise prompt.
   const unread = page?.items.filter((item) => !item.read) ?? [];
-  const visible = all ? (page?.items ?? []) : unread;
+  const {
+    sessions: pending,
+    alerts,
+    counts,
+  } = pendingItems(older ? [] : entries, unread);
+  const visible = all ? (page?.items ?? []) : alerts;
   const eventTitles = {
     ...titles,
     input: msg(t, "actions.inputRequested"),
     approval: msg(t, "actions.approvalRequested"),
   };
-  const pending = pendingEntries(entries, unread);
-  const total = pending.length + unread.length;
+  const total = pending.length + alerts.length;
   return (
     <Popup title={msg(t, "actions.inbox")} close={close} width={520}>
       <div className="between">
@@ -627,41 +633,53 @@ export function Inbox() {
       ) : !page ? (
         <i className="spin" />
       ) : visible.length ? (
-        visible.map((row) => (
-          <button
-            key={row.id}
-            className="option"
-            data-alert={row.kind}
-            onClick={() => follow(row)}
-          >
-            <Icon
-              name={
-                row.kind === "input" || row.kind === "approval"
-                  ? "shield"
-                  : "chat"
-              }
-            />
-            <span className="grow">
-              {entries.find((e) => e.session.id === row.target?.sid)?.title ??
-                eventTitles[row.kind]}
-              <small>
-                {entries.find((e) => e.session.id === row.target?.sid)
-                  ?.projectName &&
-                  entries.find((e) => e.session.id === row.target?.sid)
-                    ?.projectName + " · "}
-                {eventTitles[row.kind]} ·{" "}
-                {row.read ? msg(t, "actions.read") : msg(t, "actions.unread")} ·{" "}
-                <time dateTime={new Date(row.at).toISOString()}>
-                  {new Intl.DateTimeFormat(region(t), {
-                    dateStyle: "short",
-                    timeStyle: "medium",
-                  }).format(row.at)}
-                </time>
-              </small>
-            </span>
-            {more}
-          </button>
-        ))
+        visible.map((row) => {
+          const entry = entries.find((e) => e.session.id === row.target?.sid);
+          const status = !all && !older && entry?.session.activity;
+          const count =
+            row.target && !all ? (counts.get(row.target.sid) ?? 1) : 1;
+          return (
+            <button
+              key={row.id}
+              className="option"
+              data-alert={row.kind}
+              onClick={() => follow(row)}
+            >
+              <Icon
+                name={
+                  row.kind === "input" || row.kind === "approval"
+                    ? "shield"
+                    : "chat"
+                }
+              />
+              <span className="grow">
+                {entry?.title ?? eventTitles[row.kind]}
+                <small>
+                  {entry?.projectName && entry.projectName + " · "}
+                  {status === "waiting_input"
+                    ? titles.input
+                    : status === "waiting_approval"
+                      ? titles.approval
+                      : eventTitles[row.kind]}{" "}
+                  ·{" "}
+                  {count > 1
+                    ? msg(t, "actions.unreadCount", { count })
+                    : row.read
+                      ? msg(t, "actions.read")
+                      : msg(t, "actions.unread")}{" "}
+                  ·{" "}
+                  <time dateTime={new Date(row.at).toISOString()}>
+                    {new Intl.DateTimeFormat(region(t), {
+                      dateStyle: "short",
+                      timeStyle: "medium",
+                    }).format(row.at)}
+                  </time>
+                </small>
+              </span>
+              {more}
+            </button>
+          );
+        })
       ) : all || older || !pending.length ? (
         <div className="banner">
           {all
@@ -693,6 +711,18 @@ export function TransferStatus({ c }: { c: Conversation }) {
   const [controller] = useState(() => new AbortController());
   useEffect(() => () => controller.abort(), [controller]);
   if (!hold || c.readOnly) return null;
+  const profile = (code: string) =>
+    Object.hasOwn(agentNames, code)
+      ? agentNames[code as keyof typeof agentNames]
+      : msg(t, "actions.profileCode", { code });
+  const mode =
+    hold.mode === "Full"
+      ? msg(t, "actions.selectedMessages")
+      : hold.mode === "Summary"
+        ? msg(t, "actions.summary")
+        : hold.mode === "Empty"
+          ? msg(t, "actions.empty")
+          : msg(t, "actions.modeCode", { code: hold.mode });
   const uncertain = hold.state === "unknown";
   const allowed =
     uncertain &&
@@ -729,7 +759,7 @@ export function TransferStatus({ c }: { c: Conversation }) {
         : hold.state === "confirmed"
           ? msg(t, "actions.checkingDelivery")
           : msg(t, "actions.aTransferPreviewIsActiveWaitFor")}{" "}
-      {room.profile} → {hold.target} · {hold.mode}
+      {profile(room.profile)} → {profile(hold.target)} · {mode}
       {failed && (
         <p role="alert">
           {msg(t, "actions.closureNotConfirmedCheckTheDestinationAnd")}
@@ -750,7 +780,7 @@ export function TransferStatus({ c }: { c: Conversation }) {
       {open && (
         <Popup title={label} close={() => review(false)} busy={busy}>
           <p>
-            {room.profile} → {hold.target} · {hold.mode}
+            {profile(room.profile)} → {profile(hold.target)} · {mode}
           </p>
           <p>
             {msg(t, "actions.attempt")} · <code>{hold.attempt}</code>

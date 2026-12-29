@@ -1,8 +1,7 @@
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import { useState } from "react";
 import { useLook } from "./UI";
 import type { Conversation } from "./useConversation";
-import type { Copy } from "./Access";
 import { composition, identity, type Reading } from "./display";
 function title(key: string, t: Copy) {
   const names = new Map([

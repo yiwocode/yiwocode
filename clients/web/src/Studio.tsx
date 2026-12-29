@@ -1,10 +1,8 @@
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import { region, languages } from "./i18n";
 import { connect, returnOrigin } from "./servers";
 import { destination } from "./api";
-import { pendingEntries } from "./notifications";
 import { agentNames } from "./native";
-import type { Copy } from "./Access";
 import { copyText } from "./Reading";
 import { useInbox } from "./useInbox";
 import type { ModelChoice } from "./Models";
@@ -421,6 +419,12 @@ function useDesk({ user, expire, logout, recovery }: Props) {
       if (token === serial.current) wait(false);
     }
   }
+  function reviewReply(id: string, turn: string) {
+    if (id !== sid && id !== second) return;
+    const hash = "#session/" + id + "/review/turn/" + turn;
+    if (location.hash !== hash) history.pushState(null, "", hash);
+    void jump(id, false, true);
+  }
   function created(
     room: Snapshot,
     body: string,
@@ -582,8 +586,10 @@ function useDesk({ user, expire, logout, recovery }: Props) {
           other + " .box textarea," + other + " .tab.active",
         )
         ?.focus();
-    } else if (e.altKey && e.code === "KeyN") start();
-    else if (e.key === "Escape") {
+    } else if (e.altKey && e.code === "KeyN") {
+      const side = !!peer && !!document.activeElement?.closest("#right");
+      start(side && peer && "project" in peer ? peer.project : undefined, side);
+    } else if (e.key === "Escape") {
       if (settings) configure("");
       else if (drawer) reveal(false);
       else if (panel) inspect(undefined);
@@ -627,6 +633,7 @@ function useDesk({ user, expire, logout, recovery }: Props) {
     overlay,
     close,
     jump,
+    reviewReply,
     start,
     created,
     main,
@@ -720,8 +727,7 @@ function Sidebar() {
     configure,
     reveal,
   } = useStudio();
-  const count =
-    pendingEntries(entries, inbox.alerts).length + inbox.alerts.length;
+  const count = inbox.alerts.length;
   return (
     <nav
       id="nav"
@@ -741,7 +747,7 @@ function Sidebar() {
         msg(t, "pane.newSession"),
         (e) =>
           !e.shiftKey && !phone && catalog.projects.length > 1
-            ? menu("newProject")
+            ? menu("newProject", e.currentTarget)
             : start(),
         <kbd>{mac ? "⌥ N" : "Alt N"}</kbd>,
       )}

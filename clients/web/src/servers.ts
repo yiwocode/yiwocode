@@ -1,6 +1,5 @@
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import { destination } from "./api";
-import type { Copy } from "./Access";
 
 // A user-approved return address is local to the new tab. Never copy the
 // account directory, login, route, session or draft across origins.

@@ -1,5 +1,4 @@
-import { msg } from "./i18n";
-import type { Copy } from "./Access";
+import { msg, type Copy } from "./i18n";
 
 // Pinned public spellings checked by the isolated startup.
 const snapshot = `tools + Agent

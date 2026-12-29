@@ -189,7 +189,7 @@ function Header({
               c="short"
               onClick={(e) =>
                 !e.shiftKey && !d.phone && d.catalog.projects.length > 1
-                  ? menu("newProject")
+                  ? menu("newProject", e.currentTarget)
                   : d.start(project)
               }
             />
@@ -274,6 +274,16 @@ function NewSession({
   );
   const here = spaces?.value?.find((w) => w.id === project.workspaceId);
   const [opened, hold] = useState<Snapshot>();
+  const [discoveryError, setDiscoveryError] = useState("");
+  function workspaceStatus(w: NonNullable<typeof here>) {
+    return [
+      w.busy && msg(t, "pane.workspaceBusy"),
+      w.overlap && msg(t, "pane.workspaceOverlap"),
+      !w.execute && msg(t, "inspector.readOnly"),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   const { starts } = useStudio();
   const prior = starts.get(project.workspaceId);
   const look = useLook(),
@@ -310,8 +320,12 @@ function NewSession({
       choice?.native.git ? treeStatus(gitTarget, signal) : null,
     JSON.stringify([project.workspaceId, choice?.native.git, retry]),
   );
-  const checking = !error && !choice && (!spaces || !!here?.execute);
+  const checking =
+    !spaces ||
+    (!!here?.execute &&
+      ((!choice && !discoveryError) || (!!choice?.native.git && !checkout)));
   const canStart =
+    !discoveryError &&
     !!here?.execute &&
     (!choice?.native.git || !!checkout?.value) &&
     (permission === "ask" ||
@@ -323,9 +337,11 @@ function NewSession({
     providers.find((p) => p === (preferred?.agent ?? look.value.agents?.[0])) ??
     providers[0]!;
   const controller = useRef<AbortController | null>(null);
+  const discovering = useRef<AbortController | null>(null);
   useEffect(() => {
-    const ctl = new AbortController();
     if (!here?.execute) return;
+    const ctl = (discovering.current = new AbortController());
+    setDiscoveryError("");
     discover(user, project, ctl.signal, provider)
       .then((native) => {
         const model =
@@ -335,7 +351,7 @@ function NewSession({
           preferred?.agent === provider &&
           !native.models.some((m) => m.id === preferred.id)
         ) {
-          fail(msg(t, "pane.defaultModelUnavailableChooseAModel"));
+          setDiscoveryError(msg(t, "pane.defaultModelUnavailableChooseAModel"));
           return;
         }
         if (
@@ -351,10 +367,12 @@ function NewSession({
               p.effort === preferred.effort,
           );
           if (saved) choose((c) => c ?? { native, profile: saved });
-          else fail(msg(t, "pane.profileChangedSelectAProfileAgain"));
+          else
+            setDiscoveryError(msg(t, "pane.profileChangedSelectAProfileAgain"));
           return;
         }
-        if (!model) fail(msg(t, "pane.noAvailableModelsCheckTheAgentOn"));
+        if (!model)
+          setDiscoveryError(msg(t, "pane.noAvailableModelsCheckTheAgentOn"));
         if (model)
           choose(
             (c) =>
@@ -366,7 +384,7 @@ function NewSession({
       })
       .catch((error: unknown) => {
         if (!ctl.signal.aborted)
-          fail(
+          setDiscoveryError(
             (error instanceof Failure && errorHint(error.code, t)) ||
               msg(t, "pane.modelDiscoveryFailedCheckTheHostAnd"),
           );
@@ -381,6 +399,7 @@ function NewSession({
     const ctl = (controller.current = new AbortController());
     wait(true);
     fail("");
+    let step: "workspace" | "checkout" | "create" = "workspace";
     try {
       const title = Array.from(draft.trim().split(/\r?\n/)[0] ?? "")
         .slice(0, 96)
@@ -389,12 +408,21 @@ function NewSession({
         (w) => w.id === project.workspaceId,
       );
       if (
-        !access?.execute ||
+        !access ||
         access.expectedOid !== here?.expectedOid ||
         access.branch !== here?.branch
-      )
+      ) {
+        recheck((n) => n + 1);
+        wait(false);
+        fail(msg(t, access ? "pane.branchChanged" : "pane.workspaceGone"));
+        return;
+      }
+      if (!access.execute) {
+        recheck((n) => n + 1);
         throw new Failure(403);
+      }
       if (choice.native.git) {
+        step = "checkout";
         const now = await treeStatus(gitTarget, ctl.signal);
         if (
           now.branch !== checkout?.value?.branch ||
@@ -406,6 +434,7 @@ function NewSession({
           return;
         }
       }
+      step = "create";
       const room =
         opened ??
         (await createNative(
@@ -457,9 +486,13 @@ function NewSession({
       if (!ctl.signal.aborted) {
         void refresh();
         fail(
-          e instanceof Failure && e.status === 403
-            ? msg(t, "pane.checkProjectExecutionAccess")
-            : msg(t, "pane.couldNotConfirmSessionCreationCheckThe"),
+          step === "checkout"
+            ? msg(t, "pane.checkoutUnknown")
+            : e instanceof Failure && e.status === 403
+              ? msg(t, "pane.checkProjectExecutionAccess")
+              : step === "workspace"
+                ? msg(t, "pane.workspaceFailed")
+                : msg(t, "pane.couldNotConfirmSessionCreationCheckThe"),
         );
         wait(false);
       }
@@ -492,10 +525,10 @@ function NewSession({
               .filter(Boolean)
               .join(" · ")}
           </span>
-          {spaces?.value?.length && spaces.value.length > 1 ? (
+          {spaces?.value?.length && (spaces.value.length > 1 || !here) ? (
             <select
               aria-label={msg(t, "inspector.worktree")}
-              value={project.workspaceId}
+              value={here?.id ?? ""}
               onChange={(e) => {
                 const w = spaces.value!.find((w) => w.id === e.target.value);
                 if (w)
@@ -505,9 +538,19 @@ function NewSession({
                   );
               }}
             >
+              {!here && (
+                <option value="" disabled>
+                  {msg(t, "inspector.worktree")}
+                </option>
+              )}
               {spaces.value.map((w) => (
                 <option key={w.id} disabled={!w.execute} value={w.id}>
-                  {w.branch ?? msg(t, "inspector.projectDirectory")}
+                  {[
+                    w.branch ?? msg(t, "inspector.projectDirectory"),
+                    workspaceStatus(w),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </option>
               ))}
             </select>
@@ -521,7 +564,17 @@ function NewSession({
           {here &&
             !here.execute &&
             msg(t, "pane.readOnlyExecutionPermissionRequired")}
-          {error && (
+          {spaces && !here && (
+            <span role="alert">
+              {msg(
+                t,
+                spaces.error !== undefined
+                  ? "pane.workspaceFailed"
+                  : "pane.workspaceGone",
+              )}
+            </span>
+          )}
+          {discoveryError && (
             <button className="accent" onClick={() => configure("agents")}>
               {msg(t, "agents.setup")}
             </button>
@@ -529,7 +582,10 @@ function NewSession({
           {checkout?.error !== undefined && (
             <span role="alert">{msg(t, "pane.checkoutUnknown")}</span>
           )}
-          {(error || checkout?.error !== undefined || (spaces && !here)) && (
+          {(error ||
+            discoveryError ||
+            checkout?.error !== undefined ||
+            (spaces && !here)) && (
             <button
               onClick={() => {
                 fail("");
@@ -540,7 +596,13 @@ function NewSession({
             </button>
           )}
         </div>
+        {here && (here.busy || here.overlap) && (
+          <div className="banner small" role="status">
+            {workspaceStatus(here)} · {msg(t, "pane.workspaceWarning")}
+          </div>
+        )}
         <Composer
+          secondary={secondary}
           files={files}
           attach={attach}
           project={project}
@@ -551,7 +613,9 @@ function NewSession({
           effort={choice?.profile.effort ?? ""}
           select={(c) => {
             if (opened) return toast(msg(t, "pane.useTheCreatedSessionSModel"));
+            discovering.current?.abort();
             choose(c);
+            setDiscoveryError("");
             fail("");
           }}
           input={input}
@@ -564,9 +628,9 @@ function NewSession({
           disabled={busy || !choice || !canStart}
           blank
         >
-          {error && (
+          {(error || discoveryError) && (
             <div className="banner red" role="alert">
-              {error}
+              {error || discoveryError}
             </div>
           )}
         </Composer>
@@ -620,8 +684,14 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     user,
     state,
     c.ready,
-    state.native && !state.archived && !state.shared
-      ? report.report?.composer?.optionalReads
+    state.native &&
+      !state.archived &&
+      !state.shared &&
+      !report.denied &&
+      !report.missing
+      ? report.loading || !connected
+        ? "waiting"
+        : report.report?.composer?.optionalReads
       : false,
   );
   const entry = d.entries.find((e) => e.session.id === room.sid),
@@ -722,24 +792,40 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
       if (secondary) composer.current?.focus();
     }
   }, []);
+  // A newly created session and a returning tab use the same current binding.
+  const needsStart = !!state.native && !state.active && !c.readOnly;
+  const checkingStart = needsStart && (!connected || report.loading);
+  const unavailable = needsStart && !report.has("turn.start");
+  const blocked =
+    checkingStart ||
+    unavailable ||
+    report.missing ||
+    report.denied ||
+    (!!report.report && report.report.status !== "ready");
   useEffect(() => {
-    if (
-      start.current &&
+    if (!start.current || !c.ready) return;
+    const unchanged =
       draft === start.current &&
-      ((c.permission !== "plan" &&
-        !report.report?.features.has("turn.start") &&
-        !draft.trimStart().startsWith("/")) ||
-        !report.loading) &&
-      c.ready &&
-      !state.active &&
-      !state.through &&
-      !submitted
-    ) {
-      start.current = undefined;
-      (secondary ? d.pair : d.display)({ room });
+      c.permission === (initial.permission ?? "ask") &&
+      !chosen &&
+      files.length === (initial.files?.length ?? 0) &&
+      files.every((f, i) => f === initial.files?.[i]);
+    if (unchanged && checkingStart) return;
+    start.current = undefined;
+    (secondary ? d.pair : d.display)({ room });
+    // A failed check consumes the automatic intent. Retry only on a new send.
+    if (unchanged && !blocked && !state.active && !state.through && !submitted)
       void send(!!initial.next);
-    }
-  }, [draft, c.ready, state.revision, report.loading]);
+  }, [
+    draft,
+    files,
+    c.permission,
+    chosen,
+    c.ready,
+    state.revision,
+    checkingStart,
+    blocked,
+  ]);
   const pendingDelivery = saved.data.composition.delivery;
   const liveDelivery =
     pendingDelivery &&
@@ -752,13 +838,6 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         !c.readOnly &&
         state.active.state !== "unknown" &&
         state.controls.queue.length < 64));
-  const blocked =
-    (!state.active &&
-      report.report?.features.has("turn.start") &&
-      !report.has("turn.start")) ||
-    report.missing ||
-    report.denied ||
-    (report.report && report.report.status !== "ready");
   const legacy =
     provider === "rpi" &&
     state.profileRevision === 1 &&
@@ -1220,13 +1299,12 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
             {!state.shared && (
               <ReplyChanges
                 locate={(turn, path) => {
-                  saved.review.patch = { turn, path };
-                  d.inspect("diff");
+                  if (path) saved.review.patch = { turn, path };
+                  else delete saved.review.patch;
+                  d.reviewReply(state.sid, turn);
                 }}
-                reopen={() => d.inspect("diff")}
                 activity={state.activity}
                 latest={m.turnId}
-                href={"#session/" + state.sid + "/review/turn/"}
                 t={t}
               />
             )}
@@ -1633,6 +1711,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
           </div>
         ) : (
           <Composer
+            secondary={secondary}
             context={context}
             permission={c.permission}
             changePermission={c.changePermission}
@@ -1756,19 +1835,28 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                 </button>
               </div>
             )}
-            {blocked && (
+            {checkingStart && connected && (
+              <div role="status" className="info small">
+                {msg(t, "pane.checkStart")}
+              </div>
+            )}
+            {blocked && !checkingStart && (
               <div role="alert" className="banner small">
                 {legacy
                   ? msg(t, "pane.rpiServiceUnverifiedOlderSessionsMayLack")
                   : report.missing
                     ? msg(t, "pane.cannotVerifyTheWorkspaceCheckProjectRoot")
-                    : reason(
-                        report.denied ? "denied" : report.report?.status,
-                        t,
-                        name,
-                        undefined,
-                        report.report?.agyRole?.state,
-                      )}
+                    : !report.report && !report.denied
+                      ? msg(t, "pane.startFailed")
+                      : report.report?.status === "ready"
+                        ? msg(t, "pane.startUnavailable")
+                        : reason(
+                            report.denied ? "denied" : report.report?.status,
+                            t,
+                            name,
+                            undefined,
+                            report.report?.agyRole?.state,
+                          )}
                 <button
                   onClick={() => {
                     report.refresh();
@@ -2066,6 +2154,7 @@ function Requests({
   );
 }
 type ComposeProps = {
+  secondary: boolean;
   context?: () => void;
   transport?: ModelChoice["native"]["composer"];
   permission: Permission;
@@ -2093,6 +2182,7 @@ type ComposeProps = {
 };
 let lastComposer: Element | null = null;
 function Composer({
+  secondary,
   context,
   transport,
   permission,
@@ -2462,14 +2552,19 @@ function Composer({
   const planning = c ? !!live?.has("permission.mode") : !!transport?.plan;
   const restricted = permission !== "ask";
   const granted = !!(grants?.current?.workspace || grants?.current?.file);
+  const grantStatus = grants?.unverified
+    ? msg(t, "pane.readUnverified")
+    : grants?.checking
+      ? msg(t, "pane.checkPermissions")
+      : undefined;
+  const askSelected = !restricted && !granted && !grantStatus;
   const mode =
     permission === "view"
       ? msg(t, "inspector.readOnly")
       : permission === "plan"
         ? msg(t, "pane.plan")
-        : grants?.enabled &&
-            (!grants.current || grants.failed || grants.uncertain)
-          ? msg(t, "pane.checkPermissions")
+        : grantStatus
+          ? grantStatus
           : grants?.current?.workspace
             ? msg(t, "pane.noApprovalForReads")
             : grants?.current?.file
@@ -2846,7 +2941,17 @@ function Composer({
           }}
           onCompositionStart={() => composing(true)}
           onCompositionEnd={() => composing(false)}
-          aria-label={msg(t, "pane.messageFor")}
+          aria-label={
+            d.peer
+              ? msg(t, secondary ? "pane.sideMessage" : "pane.mainMessage", {
+                  target:
+                    d.entries.find((e) => e.session.id === c?.state.sid)
+                      ?.title ??
+                    project?.name ??
+                    msg(t, "pane.newSession"),
+                })
+              : msg(t, "pane.messageFor")
+          }
           ref={input}
           rows={1}
           placeholder={
@@ -3280,10 +3385,13 @@ function Composer({
                 </Section>
                 <Option
                   icon="shield"
-                  active={!restricted && !granted}
-                  tail={tick(!restricted && !granted)}
+                  active={askSelected}
+                  tail={tick(askSelected)}
                   label={msg(t, "pane.askWhenNeeded")}
-                  detail={msg(t, "pane.askForEachOperationRequiringApproval")}
+                  detail={
+                    grantStatus ??
+                    msg(t, "pane.askForEachOperationRequiringApproval")
+                  }
                   onClick={() => {
                     close();
                     changePermission("ask");
@@ -3326,12 +3434,24 @@ function Composer({
                 {c && live?.report && (
                   <p className="info">
                     {msg(t, "pane.fullAccess")} ·{" "}
-                    {grants?.enabled && !grants.current
-                      ? msg(t, "pane.checkPermissions")
+                    {grantStatus
+                      ? grantStatus
                       : grants?.current?.enabled
                         ? msg(t, "pane.grantScope")
                         : msg(t, "pane.noGrantSupport")}
                   </p>
+                )}
+                {grants?.unverified && (
+                  <Option
+                    icon="retry"
+                    label={msg(t, "pane.recheckPermissions")}
+                    detail={msg(t, "pane.readUnknown")}
+                    onClick={() => {
+                      grants.retry();
+                      live?.refresh();
+                      close();
+                    }}
+                  />
                 )}
                 {grants?.enabled && (
                   <>

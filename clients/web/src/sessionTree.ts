@@ -1,8 +1,7 @@
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import { validLocal } from "./structured";
 import { record, text } from "./api";
 import { check, sequence } from "./sessions";
-import type { Copy } from "./Access";
 
 const labels = {
   model_change: "node.model_change",

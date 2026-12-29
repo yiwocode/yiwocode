@@ -108,6 +108,21 @@ async function run(
             openItems: [],
             recentItems: [],
           });
+        if (path.endsWith("/capabilities")) {
+          const binding = {
+            ...s,
+            provider: "codex",
+            bindingId: "binding" + s.id,
+            effort: "low",
+          };
+          const available = report(binding, s.id, 1);
+          const features = available.capabilityCatalog.features;
+          Object.assign(features, {
+            "input.file": features["turn.start"],
+            "input.projectFile": features["turn.start"],
+          });
+          return json({ ...available, composer: native.composer });
+        }
         if (path.endsWith("/read-grants"))
           return json({
             sessionId: s.id,
@@ -349,7 +364,9 @@ test("an unknown handoff survives reload without a retry or an implicit resoluti
       await page.locator("[data-pane]").waitFor();
       await page.reload();
       await page.getByText("核对结果未知的交接", { exact: true }).click();
-      await expect(page.getByRole("dialog")).toContainText("claude");
+      await expect(page.getByRole("dialog")).toContainText(
+        "Claude Code · 摘要",
+      );
       await page.getByText("返回", { exact: true }).click();
       await expect(page.getByRole("dialog")).toHaveCount(0);
       await page.locator(".box textarea").fill("unsubmitted");
@@ -651,7 +668,8 @@ test("literal escape stays in the command envelope until provider dispatch", asy
           generation: "a".repeat(64),
           status: "ready",
           literal: true,
-          capabilityCatalog: { mode: "native", features: {} },
+          capabilityCatalog: report({ provider: "codex" }, sid, 1)
+            .capabilityCatalog,
         },
       }),
     );
@@ -1296,48 +1314,83 @@ test("side launch and document drops follow focus without duplicating files", as
     expect(writes).toEqual([]);
   });
 });
-test("grant inspection and revocation survive unavailable capabilities", async ({
-  page,
-}) => {
-  await run(page, async () => {
-    let grant = true,
-      revoked = 0;
-    await page.route("**/capabilities*", (r) => r.fulfill({ status: 503 }));
-    await page.route("**/read-grants", (r) => {
-      const s = sessions.find((x) => r.request().url().includes(x.id))!;
-      if (r.request().method() === "PUT") {
-        expect(r.request().postDataJSON().mode).toBe("ask");
-        grant = false;
-        revoked++;
-      }
-      return r.fulfill({
-        json: {
-          sessionId: s.id,
+for (const legacy of [false, true])
+  test(
+    legacy
+      ? "legacy grant refusal stays unverified until manual recovery and revocation"
+      : "grant inspection and revocation survive unavailable capabilities",
+    async ({ page }) => {
+      await run(page, async () => {
+        let grant = true,
+          revoked = 0,
+          reads = 0,
+          available = !legacy;
+        const s = sessions[1]!;
+        const binding = {
+          ...s,
+          provider: "codex",
           bindingId: "binding" + s.id,
-          version: grant ? 1 : 2,
-          revision: 1,
-          acl: 1,
-          policy: 1,
-          project: 1,
-          workspace: grant,
-          file: null,
-          enabled: true,
-          pending: null,
-        },
+          effort: "low",
+        };
+        await page.route("**/capabilities*", (r) =>
+          r.fulfill(
+            legacy ? { json: report(binding, s.id, 1) } : { status: 503 },
+          ),
+        );
+        await page.route("**/read-grants", (r) => {
+          if (r.request().method() === "GET") {
+            reads++;
+            if (!available) return r.fulfill({ status: 403 });
+          }
+          if (r.request().method() === "PUT") {
+            expect(r.request().postDataJSON().mode).toBe("ask");
+            grant = false;
+            revoked++;
+          }
+          return r.fulfill({
+            json: {
+              sessionId: s.id,
+              bindingId: "binding" + s.id,
+              version: grant ? 1 : 2,
+              revision: 1,
+              acl: 1,
+              policy: 1,
+              project: 1,
+              workspace: grant,
+              file: null,
+              enabled: true,
+              pending: null,
+            },
+          });
+        });
+        await page.locator(".thread .entry").nth(1).click();
+        const mode = page.getByLabel("会话权限");
+        if (legacy) {
+          await expect(mode).toContainText("读取授权未核实");
+          await mode.click();
+          const menu = page.getByRole("dialog");
+          await expect(menu).toContainText("无法核实读取授权");
+          await expect(menu).not.toContainText("当前会话需要逐项确认");
+          await expect(
+            menu.locator(".option.hi").filter({ hasText: "需要时询问" }),
+          ).toHaveCount(0);
+          await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await expect(menu).toContainText("无法核实读取授权");
+          expect(reads).toBe(1);
+          available = true;
+          await menu.getByRole("button", { name: "重新核对权限" }).click();
+        }
+        await expect(mode).toContainText("读取免审批");
+        await mode.click();
+        await page
+          .locator("#layer .option")
+          .filter({ hasText: "撤销这条授权" })
+          .click();
+        await expect(mode).toContainText("需要时询问");
+        expect(revoked).toBe(1);
       });
-    });
-    await page.locator(".thread .entry").nth(1).click();
-    const mode = page.getByLabel("会话权限");
-    await expect(mode).toContainText("读取免审批");
-    await mode.click();
-    await page
-      .locator("#layer .option")
-      .filter({ hasText: "撤销这条授权" })
-      .click();
-    await expect(mode).toContainText("需要时询问");
-    expect(revoked).toBe(1);
-  });
-});
+    },
+  );
 
 test("a session with startup-only reasoning keeps its level across pointer and keyboard input", async ({
   page,
@@ -1449,3 +1502,493 @@ test("late file lookup leaves focus and suggestions in the other pane", async ({
     expect(writes).toEqual([]);
   });
 });
+
+test("one pending session retains distinct notifications and an unread-only badge", async ({
+  page,
+}) => {
+  await run(page, async () => {
+    const sid = sessions[0]!.id;
+    await page.route("**/api/v1/sessions", (r) =>
+      r.fulfill({
+        json: {
+          items: sessions.map((s) => ({ ...s, activity: "waiting_approval" })),
+          nextCursor: null,
+        },
+      }),
+    );
+    await page.route("**/notifications", (r) =>
+      r.fulfill({
+        json: {
+          items: [1, 2, 3].map((n) => ({
+            id: String(n).repeat(32),
+            sessionId: sid,
+            kind: "approval",
+            read: n === 3,
+            revision: 1,
+            seq: n,
+            recordedAt: 100000 + n,
+          })),
+          nextCursor: null,
+        },
+      }),
+    );
+    await page.reload();
+    const inbox = page.locator("#nav .navitem").filter({ hasText: "收件箱" });
+    await expect(inbox.locator(".badge")).toHaveText("2");
+    await inbox.click();
+    const modal = page.getByRole("dialog");
+    await expect(modal).toContainText("待处理 2");
+    await expect(modal.locator(".option")).toHaveCount(2);
+    await expect(
+      modal.locator(".option").filter({ hasText: "Local checks" }),
+    ).toContainText("2 条未读");
+    await modal.getByText("全部动态").click();
+    await expect(modal.locator('[data-alert="approval"]')).toHaveCount(3);
+  });
+});
+test("Alt+N starts in the focused peer and preserves both compositions", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await run(page, async (writes) => {
+    const entry = page.locator(".thread .entry");
+    await entry.first().click();
+    const left = page.locator("#main [data-pane] textarea");
+    await left.fill("main text");
+    await entry.nth(1).click({ modifiers: ["Shift"] });
+    const right = page.locator("#right [data-pane] textarea");
+    await right.fill("peer text");
+    await expect(left).toHaveAccessibleName(/主窗格消息.*Local checks/);
+    await expect(right).toHaveAccessibleName(/副窗格消息.*Second session/);
+    await right.press("Alt+n");
+    await expect(page.locator("#right .targetInfo")).toContainText("main");
+    await expect(left).toHaveValue("main text");
+    await entry.nth(1).click({ modifiers: ["Shift"] });
+    await expect(right).toHaveValue("peer text");
+    expect(writes).toEqual([]);
+  });
+});
+test("an unresolved or rejected capability check cannot send or probe an unsupported grant", async ({
+  page,
+}) => {
+  await run(page, async (writes) => {
+    const s = sessions[0]!;
+    const binding = {
+      ...s,
+      provider: "codex",
+      bindingId: "binding" + s.id,
+      effort: "low",
+    };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0,
+      allowed = false;
+    await page.route("**/read-grants", (r) => {
+      reads++;
+      return r.fulfill({ status: 403 });
+    });
+    await page.route("**/capabilities*", async (r) => {
+      await held;
+      return r.fulfill(
+        allowed
+          ? { json: { ...report(binding, s.id, 1), composer: native.composer } }
+          : { status: 403 },
+      );
+    });
+    const request = page.waitForRequest("**/capabilities*");
+    await page.locator(".thread .entry").first().click();
+    const input = page.locator("[data-pane] textarea");
+    await input.fill("preserve");
+    await request;
+    await input.press("Enter");
+    const send = page.locator(".send");
+    await expect(send).toBeDisabled();
+    await expect(page.getByLabel("会话权限")).toContainText("核实权限");
+    expect(reads).toBe(0);
+    release();
+    await expect(page.locator("[data-pane] [role=alert]")).toBeVisible();
+    await input.press("Enter");
+    await expect(input).toHaveValue("preserve");
+    allowed = true;
+    await page.locator("[data-pane] [role=alert] button").click();
+    await expect(send).toBeEnabled();
+    await expect(page.getByLabel("会话权限")).toContainText("需要时询问");
+    await expect(input).toHaveValue("preserve");
+    expect(writes).toEqual([]);
+    expect(reads).toBe(0);
+  });
+});
+test("failed worktree discovery and changed worktree version keep the draft and explain recovery", async ({
+  page,
+}) => {
+  await run(page, async (writes) => {
+    const id = "8".repeat(32);
+    let failed = true,
+      changed = false;
+    await page.route("**/workspaces*", (r) =>
+      r.fulfill(
+        failed
+          ? { status: 503 }
+          : {
+              json: {
+                items: [
+                  { id: project.workspaceId, execute: true, default: true },
+                  {
+                    id,
+                    branch: "main",
+                    expectedOid: (changed ? "d" : "f").repeat(40),
+                    execute: true,
+                    default: false,
+                    gitWrite: true,
+                    busy: true,
+                    writableOverlap: true,
+                  },
+                ],
+                nextCursor: null,
+              },
+            },
+      ),
+    );
+    await page.route("**/native?workspaceId=*", (r) =>
+      r.fulfill({ json: { ...native, workspaceId: id, root: "yiwo-" + id } }),
+    );
+    await page.locator(".thread .entry").first().click();
+    await page.locator("[data-pane]").waitFor();
+    await page.locator(".project button").last().click();
+    const info = page.locator(".targetInfo");
+    await expect(info).toContainText("无法加载工作树");
+    failed = false;
+    await info.getByRole("button", { name: "重试" }).click();
+    await expect(info.locator("option").last()).toContainText(
+      "使用中 · 写入范围重叠",
+    );
+    await info.locator("select").selectOption(id);
+    await expect(info).toContainText("yiwo-" + id);
+    const draft = page.locator("#main textarea");
+    await draft.fill("check target");
+    await expect(page.locator(".send")).toBeEnabled();
+    changed = true;
+    await draft.press("Enter");
+    await expect(page.locator("#main [role=alert]")).toContainText("HEAD");
+    await expect(info).not.toContainText("添加或登录");
+    await expect(draft).toHaveValue("check target");
+    expect(writes).toEqual([]);
+  });
+});
+test("multi-project picker follows its trigger and path editing retains keyboard focus", async ({
+  page,
+}) => {
+  await run(page, async () => {
+    await page.route("**/api/v1/projects", (r) =>
+      r.fulfill({
+        json: {
+          items: [
+            project,
+            { id: "7".repeat(32), name: "Q", workspaceId: "6".repeat(32) },
+          ],
+          nextCursor: null,
+        },
+      }),
+    );
+    await page.reload();
+    await page.locator(".thread .entry").first().click();
+    const n = page.locator("#nav .navitem").first();
+    await n.click();
+    const rect = (await n.boundingBox())!;
+    const menu = await page.locator("#layer .menu").evaluate((el) => ({
+      x: (el as HTMLElement).offsetLeft,
+      y: (el as HTMLElement).offsetTop,
+    }));
+    expect(menu.x).toBeCloseTo(rect.x);
+    expect(menu.y).toBeCloseTo(rect.y + rect.height + 4);
+    await page.keyboard.press("Escape");
+    await page.route("**/projects/directories", (r) =>
+      r.fulfill({
+        json: {
+          path: "",
+          host: "worker",
+          git: true,
+          directories: ["abc", "xyz"],
+        },
+      }),
+    );
+    await page.locator("#nav .section button").last().click();
+    await page.locator("#dirs .option").first().waitFor();
+    const path = page.locator("#path");
+    await path.fill("a");
+    await path.press("ArrowDown");
+    await expect(path).toBeFocused();
+  });
+});
+test("a reply in the secondary pane opens only that session and patch", async ({
+  page,
+}) =>
+  run(page, async () => {
+    const sid = sessions[1]!.id,
+      turnId = "d".repeat(32);
+    const exec = {
+      ...sessions[1],
+      host: native.host,
+      root: native.root,
+      provider: "codex",
+      bindingId: "binding" + sid,
+      effort: "low",
+    };
+    const attribution = {
+      actor: { actorId: "1".repeat(32), clientKind: "web" },
+      execution: exec,
+    };
+    const events: object[] = [];
+    function evt(
+      type: string,
+      payload: object = { revision: 2 },
+      itemId?: string,
+    ) {
+      events.push({
+        version: 1,
+        kind: "event",
+        sessionId: sid,
+        timestamp: "2026-12-18T12:00:00Z",
+        seq: events.length + 1,
+        turnId,
+        requestId: "r",
+        type,
+        itemId,
+        attribution,
+        payload,
+      });
+    }
+    evt("turn.accepted");
+    evt("turn.started");
+    evt("message.started", { role: "assistant" }, "reply");
+    evt("message.delta", { text: "Review this" }, "reply");
+    evt("message.completed", {}, "reply");
+    evt(
+      "tool.delta",
+      {
+        text: "diff --git a/test b/test\n--- a/test\n+++ b/test\n@@ -1 +1 @@\n-old\n+fixed\n",
+      },
+      turnId + "-diff-1",
+    );
+    evt("tool.completed", { exitCode: 0 }, turnId + "-diff-1");
+    evt("turn.completed", { revision: 3 });
+    await page.route("**/sessions/" + sid + "/snapshot*", (r) =>
+      r.fulfill({
+        json: {
+          serverId: auth.serverId,
+          sessionId: sid,
+          epoch: "e",
+          throughSeq: events.length,
+          revision: 3,
+          binding: exec,
+          activeTurn: null,
+          openItems: [],
+          recentItems: [
+            {
+              kind: "message",
+              itemId: "reply",
+              turnId,
+              role: "assistant",
+              text: "Review this",
+              attribution,
+            },
+          ],
+        },
+      }),
+    );
+    await page.route("**/sessions/" + sid + "/events?*", (r) => {
+      const params = new URL(r.request().url()).searchParams,
+        after = Number(params.get("afterSeq"));
+      const items = events.slice(after, after + Number(params.get("limit")));
+      return r.fulfill({
+        json: {
+          serverId: auth.serverId,
+          sessionId: sid,
+          epoch: "e",
+          throughSeq: after + items.length,
+          highSeq: events.length,
+          items,
+        },
+      });
+    });
+    await page.locator(".thread .entry").first().click();
+    await page.locator("#main [data-pane] textarea").fill("left");
+    await page
+      .locator(".thread .entry")
+      .nth(1)
+      .click({ modifiers: ["Shift"] });
+    const requests: string[] = [];
+    await page.route("**/changes?view=turns", (r) => {
+      requests.push(
+        new URL(r.request().url()).pathname.split("/sessions/")[1]!,
+      );
+      return r.fulfill({
+        json: {
+          partial: false,
+          items: [
+            {
+              turnId,
+              source: "toolReported",
+              seq: 6,
+              bindingId: "e".repeat(32),
+              files: [
+                {
+                  path: "test",
+                  patch: "--- a/test\n+++ b/test\n@@ -1 +1 @@\n-old\n+fixed\n",
+                },
+              ],
+            },
+          ],
+        },
+      });
+    });
+    await page
+      .locator("#right button.file")
+      .filter({ hasText: "test" })
+      .first()
+      .click();
+    await expect(page).toHaveURL(
+      new RegExp(sid + "/review/turn/" + turnId + "$"),
+    );
+    await expect(page.locator("#main [data-pane]")).toHaveAttribute(
+      "data-pane",
+      sid,
+    );
+    await expect(page.locator('#right [data-patch="test"]')).toBeVisible();
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests.every((p) => p === sid + "/changes")).toBe(true);
+  }));
+test("sharing requires explicit confirmation for the displayed member and access", async ({
+  page,
+}) =>
+  run(page, async () => {
+    const reader = "a".repeat(128);
+    const mutations: string[] = [];
+    await page.route("**/members", (r) =>
+      r.fulfill({
+        json: {
+          aclRevision: 1,
+          items: [{ userId: reader, scope: "view", approve: false }],
+        },
+      }),
+    );
+    await page.route("**/members/*", (r) => {
+      mutations.push(r.request().method());
+      return r.fulfill({ status: r.request().method() === "PUT" ? 404 : 204 });
+    });
+    await page.locator(".thread .entry").first().click();
+    await page.locator(".thread").first().hover();
+    await page.locator(".thread .ic").first().click();
+    await page.setViewportSize({ width: 375, height: 710 });
+    await page.getByText("分享与权限", { exact: true }).click();
+    const member = page.locator(".shareMember bdi");
+    await expect(member).toHaveText(reader);
+    expect(
+      await member.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    await page.getByPlaceholder("成员 ID").fill("tester");
+    await page.getByText("分享只读权限", { exact: true }).click();
+    const popup = page.getByRole("dialog");
+    await expect(popup).toContainText("tester");
+    await expect(popup).toContainText("附件");
+    await popup.getByText("取消", { exact: true }).click();
+    await page.getByText("撤销", { exact: true }).click();
+    await expect(popup).toContainText(reader);
+    expect(await popup.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+    await expect(popup).toContainText("无法收回");
+    expect(mutations).toEqual([]);
+    await popup.getByRole("button", { name: "确认撤销" }).click();
+    await expect(popup).toHaveCount(0);
+    expect(mutations).toEqual(["DELETE"]);
+    await page.getByText("分享只读权限", { exact: true }).click();
+    await popup.getByRole("button", { name: "确认分享" }).click();
+    await expect(page.locator("#right [role=alert]")).toContainText(
+      "会话也可能不支持分享",
+    );
+    await expect(page.getByPlaceholder("成员 ID")).toHaveValue("tester");
+    expect(mutations).toEqual(["DELETE", "PUT"]);
+  }));
+test("host defaults follow the global agent without a preferred model", async ({
+  page,
+}) =>
+  run(page, async () => {
+    await page.route("**/projects/agents?provider=claude", (r) =>
+      r.fulfill({
+        json: {
+          provider: "claude",
+          status: "ready",
+          modelCount: 1,
+          host: "worker",
+          login: null,
+        },
+      }),
+    );
+    await page.route("**/native?provider=claude", (r) =>
+      r.fulfill({
+        json: {
+          ...native,
+          provider: "claude",
+          models: [
+            {
+              id: "claude-sonnet-4-6",
+              inputs: ["text"],
+              efforts: ["default"],
+              defaultEffort: "default",
+            },
+          ],
+        },
+      }),
+    );
+    await page.locator("#nav footer .navitem").last().click();
+    await page.locator("#settings nav").getByText("Agent 与模型").click();
+    await page
+      .locator(".agentGrid button")
+      .filter({ hasText: "Claude Code" })
+      .click();
+    await page.getByRole("button", { name: "添加并设为默认" }).click();
+    await page.locator(".projectProfiles summary").click();
+    await expect(page.getByLabel("默认 Agent", { exact: true })).toHaveValue(
+      "claude",
+    );
+    const rows = page.locator(".projectProfiles .pref");
+    await expect(
+      rows.filter({ hasText: "Claude Code" }).getByText("当前默认"),
+    ).toHaveCount(1);
+    await expect(
+      rows.filter({ hasText: "Codex" }).getByText("设为默认"),
+    ).toHaveCount(1);
+  }));
+
+test("a failed capability service preserves the draft and handles an inconclusive grant once", async ({
+  page,
+}) =>
+  run(page, async (writes) => {
+    let reads = 0;
+    await page.route("**/capabilities*", (r) => r.fulfill({ status: 503 }));
+    await page.route("**/read-grants", (r) => {
+      reads++;
+      return r.fulfill({ status: 403 });
+    });
+    await page.locator(".thread .entry").first().click();
+    const draft = page.locator("#main [data-pane] textarea");
+    await draft.fill("retain");
+    await expect(page.locator("#main [role=alert]")).toContainText(
+      "无法核实会话能力",
+    );
+    await draft.press("Enter");
+    await expect(draft).toHaveValue("retain");
+    const permissions = page.getByLabel("会话权限");
+    await expect(permissions).toContainText("读取授权未核实");
+    await permissions.click();
+    await expect(page.getByRole("dialog")).toContainText("无法核实读取授权");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await permissions.click();
+    await expect(page.getByRole("dialog")).toContainText("无法核实读取授权");
+    expect(reads).toBe(1);
+    expect(writes).toEqual([]);
+  }));
