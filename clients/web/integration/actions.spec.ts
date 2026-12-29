@@ -21,6 +21,10 @@ for (const key of ["approve", "deny", "input", "steer", "follow"]) {
       live ? process.env.YIWO_LIVE! : process.env.YIWO_INTERACTIVE!,
     );
     await page.locator('[data-thread="' + id + '"] .entry').click();
+    await expect(
+      page.locator(".bar").getByText(/^(mock|mock-[-a-z0-9]+)$/),
+    ).toBeVisible();
+    await expect(page.locator(".bar")).not.toContainText("Codex");
     await send("test request", "Send message");
     if (live) {
       const steer = key === "steer";

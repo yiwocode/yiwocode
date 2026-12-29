@@ -39,7 +39,11 @@ pub(super) enum Action {
 }
 
 impl Panel {
-    pub async fn native(room: &Room<'_>, prompts: &mut Prompts) -> Result<Self, Error> {
+    pub async fn native(
+        room: &Room<'_>,
+        prompts: &mut Prompts,
+        target: Option<&str>,
+    ) -> Result<Self, Error> {
         if let Some(h) = &room.state.handoff {
             let attempt = h
                 .attempt_id
@@ -56,7 +60,7 @@ impl Panel {
             });
         }
         let (target, model, effort, revision) =
-            super::setup::transfer_target(room, prompts).await?;
+            super::setup::transfer_target(room, prompts, target.ok_or(Error::Conflict)?).await?;
         let mut panel = Self::default();
         panel.draft.target_profile_revision = (target == "rpi").then_some(revision);
         panel.draft.target_profile_id = target;

@@ -1,9 +1,11 @@
+import { msg } from "./i18n";
+import { parseComposer } from "./native";
 import { inspections } from "./claudeSession";
 import { useEffect, useRef, useState } from "react";
 import { Failure, request, record, text, type Identity } from "./api";
 import {
   check,
-  checkRpiTarget,
+  nativeModel,
   rows as parseRows,
   type Snapshot,
 } from "./sessions";
@@ -22,6 +24,8 @@ type TurnDefaults = {
   followUp: "one-at-a-time" | "all";
 };
 type Report = {
+  effort: string;
+  composer?: ReturnType<typeof parseComposer>;
   state: string;
   agyRole?: { state: string; name?: string } | undefined;
   grokPlan?: boolean;
@@ -59,9 +63,7 @@ export function parseReport(
       data.revision === state.revision &&
       data.state === (state.active?.state ?? "idle") &&
       typeof data.literal === "boolean" &&
-      (!data.literal ||
-        (data.status === "ready" &&
-          ["pi", "claude", "codex"].includes(state.native.provider))) &&
+      (!data.literal || data.status === "ready") &&
       /^[a-f0-9]{64}$/.test(text(data.generation)),
   );
   const catalog = record(data.capabilityCatalog);
@@ -157,8 +159,7 @@ export function parseReport(
     );
   if (data.sessionTree !== undefined)
     check(
-      (state.native.provider === "pi" || state.native.provider === "rpi") &&
-        data.state === "idle" &&
+      data.state === "idle" &&
         data.status === "ready" &&
         features.get("session.tree")?.effective === "available" &&
         features.get("session.stats")?.effective === "available",
@@ -168,8 +169,7 @@ export function parseReport(
     const row = record(data.turnDefaults);
     const { retry, autoCompact, steer, followUp, hostTools } = row;
     check(
-      (state.native.provider === "pi" || state.native.provider === "rpi") &&
-        data.state === "idle" &&
+      data.state === "idle" &&
         data.status === "ready" &&
         Object.keys(row).length === (hostTools === undefined ? 4 : 5) &&
         (hostTools === undefined ||
@@ -193,8 +193,7 @@ export function parseReport(
       : promptResources(data.promptResources);
   if (resources)
     check(
-      (state.native.provider === "pi" || state.native.provider === "rpi") &&
-        data.status === "ready" &&
+      data.status === "ready" &&
         data.state === "idle" &&
         resources.every(
           (r) =>
@@ -216,17 +215,20 @@ export function parseReport(
           );
           const efforts = row.efforts.map((e) => {
             const level = text(e);
-            checkRpiTarget(id, level);
+            check(
+              nativeModel(id) && /^[A-Za-z0-9][A-Za-z0-9-]{0,31}$/.test(level),
+            );
             return level;
           });
           return { id, efforts };
         });
   if (turnCycle) {
     const first = turnCycle[0];
-    const source = state.native.model.split("/")[0];
+    const source = state.native.model.includes("/")
+      ? state.native.model.split("/")[0]
+      : undefined;
     check(
-      (state.native.provider === "pi" || state.native.provider === "rpi") &&
-        data.status === "ready" &&
+      data.status === "ready" &&
         data.state === "idle" &&
         first &&
         first.id === state.native.model &&
@@ -238,14 +240,18 @@ export function parseReport(
             features.get("model.cycle")?.effective === "available")) &&
         turnCycle.length <= 512 &&
         new Set(turnCycle.map((m) => m.id)).size === turnCycle.length &&
-        turnCycle.every((m) => m.id.split("/")[0] === source),
+        (!source ||
+          turnCycle.every(
+            (m) =>
+              m.id.startsWith(source + "/") &&
+              m.id.split("/").every(nativeModel),
+          )),
     );
   }
   const observed = data.observedMcpTools;
   if (observed !== undefined)
     check(
-      state.native?.provider === "rpi" &&
-        data.status === "ready" &&
+      data.status === "ready" &&
         Array.isArray(observed) &&
         observed.length <= 64 &&
         observed.every(
@@ -255,6 +261,7 @@ export function parseReport(
         ),
     );
   return {
+    composer: parseComposer(data.composer),
     defaults,
     resources,
     turnCycle,
@@ -270,6 +277,7 @@ export function parseReport(
     grokPlan: data.grokPlan === true,
     grokContext,
     agyHost: data.agyHost === undefined ? undefined : agyHost(data.agyHost),
+    effort: state.native.effort,
     observed: observed as string[] | undefined,
     status: text(data.status),
     state: text(data.state),
@@ -280,7 +288,7 @@ export function parseReport(
   };
 }
 
-async function fetchReport(
+export async function fetchReport(
   user: Identity,
   state: Snapshot,
   query: string,
@@ -332,13 +340,7 @@ export function useCapabilities(
     ]);
   const scope = scopeFor(attempt);
   const query =
-    requested?.scope === scope &&
-    (state.native?.provider === "claude" ||
-      (state.native?.provider === "agy" &&
-        requested.query === "?inspect=host")) &&
-    !state.active
-      ? requested.query
-      : "";
+    requested?.scope === scope && !state.active ? requested.query : "";
   const live = connected && !state.shared && !state.archived;
   const latest = useRef({ user, state });
   latest.current = { user, state };
@@ -404,6 +406,25 @@ export function useCapabilities(
       report?.features.get(name)?.effective === "available",
   };
 }
+export function availableModel(
+  report: Report | undefined,
+  current: string,
+  id: string,
+  effort?: string,
+) {
+  if (id === current && (!effort || effort === report?.effort)) return true;
+  if (report?.status !== "ready" || report.state !== "idle") return false;
+  if (report.turnCycle)
+    return report.turnCycle.some(
+      (m) => m.id === id && (!effort || m.efforts.includes(effort)),
+    );
+  if (id === current)
+    return (
+      report.features.get("reasoning")?.effective === "available" ||
+      !!report.composer?.catalogModels
+    );
+  return !!report.composer?.catalogModels;
+}
 export type Availability = ReturnType<typeof useCapabilities>;
 
 export function recheckInspection(
@@ -448,100 +469,54 @@ export function reason(
   role?: string,
 ) {
   if (agent === "AGY" && status === "unsupported" && role === "missing")
-    return t(
-      "AGY role missing. Restore the original role on the host, then check again.",
-      "AGY 角色缺失。请在主机恢复原角色后复查。",
-    );
+    return msg(t, "capabilities.agyRoleMissingRestoreTheOriginalRole");
   if (agent === "AGY" && status === "unavailable" && role === "unavailable")
-    return t(
-      "Cannot verify AGY roles. Check agy agent on the host, then check again.",
-      "无法核实角色。请在主机检查 agy agent 后复查。",
-    );
+    return msg(t, "capabilities.cannotVerifyAGYRolesCheckAgyAgent");
   if (agent === "AGY" && status === "unsupported")
-    return t(
-      "AGY identity or settings unverified. Restore the original host login and home directory, then check again. If the previous binding cannot be verified, start a new session.",
-      "无法核实 AGY 身份或设置。请在服务主机恢复原登录和主目录后复查。若原绑定无法核验，请新建会话。",
-    );
+    return msg(t, "capabilities.agyIdentityOrSettingsUnverifiedRestoreThe");
   if (agent === "AGY" && status === "signedOut")
-    return t(
-      "Use agy login on the service host with the original account, then check again. Keep credentials on the host.",
-      "请在服务主机用 agy login 恢复原账号后复查。凭据留在主机上。",
-    );
+    return msg(t, "capabilities.useAgyLoginOnTheServiceHost");
   if (
     (agent === "Pi" || agent === "RPi" || agent === "Codex") &&
     status === "unsupported"
   )
-    return t(
-      `${agent} service unverified. Restore the original API and address, then recheck, or start a new session.`,
-      `无法核实 ${agent} 服务。请恢复原 API 和地址后复查，或新建会话。`,
-    );
+    return msg(t, "capabilities.agentserviceunverifiedRestorethe", {
+      agent: agent,
+    });
   if (
     agent === "Pi" &&
     ["signedOut", "unsupportedLogin", "missingModel"].includes(status ?? "")
   )
-    return t(
-      "On the host, check the model and run pi auth check --provider <provider>. Restore the login or API key there, then check again. Never paste keys here.",
-      "请在主机核对模型，运行 pi auth check --provider <提供方>。在主机恢复登录或 API 密钥后复查。不要在此粘贴密钥。",
-    );
+    return msg(t, "capabilities.onTheHostCheckTheModelAnd");
   if (
     status === "unavailable" &&
     agent === "Claude Code" &&
     (inspection === "history" || inspection === "records")
   )
-    return t(
-      "Could not verify history. Check the native files, SDK and connection on the host, then retry.",
-      "无法核实历史。请在主机检查原生历史文件、SDK 和连接后重试。",
-    );
+    return msg(t, "capabilities.couldNotVerifyHistoryCheckTheNative");
   if (status === "unavailable" && agent === "Claude Code" && inspection === "")
-    return t(
-      "Check the host connection and any existing native history, then retry.",
-      "请检查主机连接和已有的原生历史后重试。",
-    );
+    return msg(t, "capabilities.checkTheHostConnectionAndAnyExisting");
   if (agent === "Grok" && status === "unavailable")
-    return t(
-      "Check the Grok login and history. If the source changed, create a new branch from it. For a different login, start a new session.",
-      "请检查 Grok 登录和历史。若原会话已变化，请从原会话重新建分支。更换账号后需新建会话。",
-    );
+    return msg(t, "capabilities.checkTheGrokLoginAndHistoryIf");
   if (agent === "ACP" && status === "unavailable")
-    return t(
-      "Check the ACP host. After disconnecting, verify the original history in Manage session or start a new session if the peer cannot load history.",
-      "请检查 ACP 主机。断开后请在管理会话中核对原始历史。如对端无法加载历史，请新建会话。",
-    );
+    return msg(t, "capabilities.checkTheACPHostAfterDisconnectingVerify");
   switch (status) {
     case "denied":
-      return t(
-        "Access denied. Check project access.",
-        "权限不足。请核对项目权限。",
-      );
+      return msg(t, "capabilities.accessDeniedCheckProjectAccess");
     case "ready":
-      return t("Ready", "就绪");
+      return msg(t, "capabilities.ready");
     case "missing":
-      return t(
-        "Install this agent on the server host, then check again.",
-        "请在服务主机上安装此 Agent 后重新检查。",
-      );
+      return msg(t, "capabilities.installThisAgentOnTheServerHost");
     case "signedOut":
     case "unsupportedLogin":
       if (agent === "Claude Code")
-        return t(
-          "Have the host operator check claude auth status and the service token or API key, then recheck. Never paste the key.",
-          "请主机管理员核对 claude auth status 和服务令牌或 API 密钥后重新检查。请勿粘贴密钥。",
-        );
-      return t(
-        "Sign in on the server host, then check again.",
-        "请在服务主机上登录后重新检查。",
-      );
+        return msg(t, "capabilities.haveTheHostOperatorCheckClaudeAuth");
+      return msg(t, "capabilities.signInOnTheServerHostThen");
     case "missingModel":
-      return t(
-        "Restore the selected model on the host.",
-        "请在主机上恢复所选模型。",
-      );
+      return msg(t, "capabilities.restoreTheSelectedModelOnTheHost");
     case "unsupported":
-      return t(
-        "This action is unsupported. Check the agent settings on the host.",
-        "当前操作不受支持。请核对主机上的 Agent 配置。",
-      );
+      return msg(t, "capabilities.thisActionIsUnsupportedCheckTheAgent");
     default:
-      return t("Check the connection and retry.", "请检查连接后重试。");
+      return msg(t, "capabilities.checkTheConnectionAndRetry");
   }
 }

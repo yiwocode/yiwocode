@@ -115,7 +115,8 @@ impl<S: SessionStore> LoginFlow<S> {
             (Some(n), "claude") => {
                 n.revision == 1
                     && yiwocode_protocol::native::model_id(&n.model)
-                    && n.effort == "default"
+                    && crate::domain::native::Provider::Claude.handoff_effort()
+                        == Some(n.effort.as_str())
             }
             (None, "mock") => true,
             (None, _) => Alias::parse(q.target.clone()).is_some(),

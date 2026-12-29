@@ -17,6 +17,7 @@ pub(crate) enum Intent {
 }
 
 pub(crate) enum Request {
+    Agent(Provider),
     Browse(String),
     Native(ProjectId, Intent),
 }
@@ -24,6 +25,7 @@ pub(crate) enum Request {
 impl Request {
     pub fn validate(&self) -> ProjectResult<()> {
         let ok = match self {
+            Self::Agent(_) => true,
             Self::Browse(path) => path.is_empty() || valid_path(path),
             Self::Native(_, Intent::Inspect(..)) => true,
             Self::Native(_, Intent::Select(_, p)) => p.valid(),
@@ -64,6 +66,7 @@ pub(crate) struct GrokOptions {
 }
 
 pub(crate) trait Host: Send + Sync {
+    fn hostname(&self) -> io::Result<String>;
     fn agy_agents(
         &self,
     ) -> Pin<
@@ -110,6 +113,7 @@ pub(crate) struct Observation {
 }
 
 pub(crate) struct Catalog {
+    pub provider: Provider,
     pub agy_agents: Option<Vec<yiwocode_protocol::native::host::AgyAgent>>,
     pub grok_host: Option<yiwocode_protocol::native::GrokHost>,
     pub workspace_tools: Option<bool>,
@@ -136,6 +140,23 @@ impl Plan {
     }
 
     pub async fn inspect(self) -> ProjectResult<Observation> {
+        if let Request::Agent(provider) = self.request {
+            let host = self.host.hostname().map_err(Error::Directory)?;
+            let probe = self.host.probe(provider).await;
+            return Ok(Observation {
+                grant: self.grant,
+                request: self.request,
+                directory: Directory {
+                    host,
+                    git: false,
+                    directories: Vec::new(),
+                },
+                probe: Some(probe),
+                agy_agents: None,
+                grok_host: None,
+                workspace_tools: None,
+            });
+        }
         let mut directory = self.directory().await?;
         let mut grok_host = None;
         let mut probe = if matches!(self.request, Request::Native(..)) {

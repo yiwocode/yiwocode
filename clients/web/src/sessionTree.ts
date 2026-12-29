@@ -1,23 +1,23 @@
+import { msg } from "./i18n";
 import { validLocal } from "./structured";
 import { record, text } from "./api";
 import { check, sequence } from "./sessions";
 import type { Copy } from "./Access";
 
 const labels = {
-  model_change: ["Model", "模型"],
-  thinking_level_change: ["Reasoning level", "推理强度"],
-  system: ["System", "系统"],
-  user: ["User", "用户"],
-  step: ["Assistant step", "助手步骤"],
-  assistant: ["Assistant", "助手"],
-  toolResult: ["Tool result", "工具结果"],
-  compaction: ["Compaction", "压缩"],
-  branch_summary: ["Branch summary", "分支摘要"],
-  navigation: ["Branch switch", "分支切换"],
-  session_info: ["Session name", "会话名称"],
-  other: ["Other", "其他"],
+  model_change: "node.model_change",
+  thinking_level_change: "node.thinking_level_change",
+  system: "node.system",
+  user: "node.user",
+  step: "node.step",
+  assistant: "node.assistant",
+  toolResult: "node.toolResult",
+  compaction: "node.compaction",
+  branch_summary: "node.branch_summary",
+  navigation: "node.navigation",
+  session_info: "node.session_info",
+  other: "node.other",
 } as const;
-
 export function sessionTree(raw: unknown) {
   const { total, current, nodes, name } = record(raw);
   if (name !== undefined)
@@ -91,55 +91,53 @@ export function treeRows(
 ): [string, string][] {
   const { total, current, nodes } = tree;
   const summary: [string, string] = [
-    "tree",
-    t(
-      `Current #${current} · Latest ${nodes.length} of ${total} entries`,
-      `当前 #${current} · 最近 ${nodes.length} 项，共 ${total} 项`,
-    ),
+    msg(t, "pane.sessionTree"),
+    msg(t, "sessiontree.CurrentcurrentLatestlengthof", {
+      current: current,
+      length: nodes.length,
+      total: total,
+    }),
   ];
   const s = tree.stats;
   const stats: [string, string][] = [
     [
-      "tree · stats",
-      t(
-        `All ${s.messages} messages · User ${s.users} · Assistant ${s.assistants}`,
-        `全部 ${s.messages} 条消息 · 用户 ${s.users} · 助手 ${s.assistants}`,
-      ),
+      msg(t, "pane.sessionStatistics"),
+      msg(t, "sessiontree.AllmessagesmessagesUserusers", {
+        messages: s.messages,
+        users: s.users,
+        assistants: s.assistants,
+      }),
     ],
     [
-      "tree · stats",
-      t(
-        `Tool calls ${s.calls} · Results ${s.results} · Tokens ${s.tokens} incl. cache`,
-        `工具调用 ${s.calls} · 结果 ${s.results} · 含缓存共 ${s.tokens} 个 Token`,
-      ),
+      msg(t, "pane.sessionStatistics"),
+      msg(t, "sessiontree.ToolcallscallsResultsresults", {
+        calls: s.calls,
+        results: s.results,
+        tokens: s.tokens,
+      }),
     ],
   ];
-  if (tree.name)
-    stats.unshift(["tree · " + t("Session name", "会话名"), tree.name]);
+  if (tree.name) stats.unshift([msg(t, "sessiontree.sessionName"), tree.name]);
   if (search.trim().toLowerCase() === "stats") return stats;
   if (!search.trim()) return [summary, ...stats];
   if (!"session.tree".includes(search.trim().toLowerCase())) return [];
   if (navigable)
     stats.unshift([
       "tree N",
-      t(
-        "Continue in this session from answer #N. Add summary to have this model summarize the branch you leave.",
-        "在原会话从回复 #N 继续。追加 summary 可让当前模型总结离开的分支。",
-      ),
+      msg(t, "sessiontree.continueInThisSessionFromAnswerN"),
     ]);
   return [
     summary,
     ...stats,
     ...nodes.map(({ position, parent, kind }): [string, string] => {
-      const [en, zh] = labels[kind];
       return [
         `#${position}`,
         [
-          position === current ? t("Current", "当前") : "",
-          t(en, zh),
+          position === current ? msg(t, "sessiontree.current") : "",
+          msg(t, labels[kind]),
           parent
-            ? t(`Parent #${parent}`, `父节点 #${parent}`)
-            : t("Root", "根节点"),
+            ? msg(t, "sessiontree.Parentparent", { parent: parent })
+            : msg(t, "sessiontree.root"),
         ]
           .filter(Boolean)
           .join(" · "),

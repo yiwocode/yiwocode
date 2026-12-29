@@ -1,3 +1,4 @@
+import { report } from "./capabilities";
 import { test, expect, type Page } from "@playwright/test";
 import { preview } from "vite";
 
@@ -23,6 +24,14 @@ const sessions = ["Local checks", "Second session"].map((title, i) => ({
   model: "Example",
 }));
 const native = {
+  composer: {
+    catalogModels: true,
+    profileSlots: true,
+    device: true,
+    project: true,
+    plan: false,
+    optionalReads: false,
+  },
   provider: "codex",
   git: true,
   host: "worker",
@@ -56,8 +65,23 @@ async function run(
       if (path === "auth/browser") return json(auth);
       if (path === "projects")
         return json({ items: [project], nextCursor: null });
+      if (path.endsWith("/workspaces"))
+        return json({
+          items: [{ id: project.workspaceId, execute: true, default: true }],
+          nextCursor: null,
+        });
       if (path === "sessions")
         return json({ items: sessions, nextCursor: null });
+      if (path.endsWith("/git/status"))
+        return route.fulfill({
+          json: {
+            branch: "main",
+            head: "f".repeat(40),
+            staged: [],
+            changes: [],
+            revision: 1,
+          },
+        });
       if (path.endsWith("/native")) return json(native);
       const s = sessions.find((s) => path.startsWith("sessions/" + s.id));
       if (s) {
@@ -83,6 +107,20 @@ async function run(
             activeTurn: null,
             openItems: [],
             recentItems: [],
+          });
+        if (path.endsWith("/read-grants"))
+          return json({
+            sessionId: s.id,
+            bindingId: "binding" + s.id,
+            version: 0,
+            revision: 1,
+            policy: 1,
+            acl: 1,
+            project: 1,
+            enabled: false,
+            workspace: false,
+            file: null,
+            pending: null,
           });
         if (path.endsWith("/events"))
           return json({ ...frame, highSeq: 0, items: [] });
@@ -210,12 +248,17 @@ test("run details follow the session that opened them from a split", async ({
       .click({ modifiers: ["Shift"] });
     const other = page.locator("#right [data-pane]");
     const id = await other.getAttribute("data-pane");
+    const first = await page
+      .locator("#main [data-pane]")
+      .getAttribute("data-pane");
     await other.locator(".runDetails").click();
+    await expect(page.locator("[data-run]")).toHaveAttribute("data-run", id!);
+    await page.keyboard.press("Escape");
+    await expect(other).toHaveAttribute("data-pane", id!);
     await expect(page.locator("#main [data-pane]")).toHaveAttribute(
       "data-pane",
-      id!,
+      first!,
     );
-    await expect(page.locator("#right .tab.active")).toBeVisible();
     expect(writes).toEqual([]);
   });
 });
@@ -333,6 +376,8 @@ test("oversized escaped text stays editable and never becomes an unknown write",
     await page.locator(".send").click();
     await expect(page.getByText("消息过长，请缩短后重试。")).toBeVisible();
     await expect(input).toHaveValue(draft);
+    await page.reload();
+    await expect(input).toHaveValue(draft);
     expect(writes).toEqual([]);
   });
 });
@@ -407,6 +452,10 @@ test("a delayed one-time recovery response survives identity invalidation until 
     const dialog = page.getByRole("dialog");
     await dialog.locator("input[name=password]").fill("example");
     await dialog.locator(".primary").click();
+    await expect(dialog.locator('a[href^="otpauth:"]')).toHaveAttribute(
+      "href",
+      "otpauth://totp/example?secret=EXAMPLE",
+    );
     await dialog.locator("input[name=code]").fill("000000");
     await dialog.locator(".primary").click();
     await expect(page.locator("pre.terminal")).toHaveText(codes.join("\n"));
@@ -519,6 +568,7 @@ test("rechecking a failed default selection changes the actual new session targe
     );
     await page.locator("#nav footer .navitem").last().click();
     await page.locator("#settings nav").getByText("Agent 与模型").click();
+    await page.locator(".projectProfiles summary").click();
     await page.getByLabel("默认 Agent", { exact: true }).selectOption("claude");
     const failed = page
       .locator("#settings .banner")
@@ -738,12 +788,13 @@ test("grouped keyboard commands target the focused split and retain its draft", 
     await expect(page.locator("#findCap")).toBeVisible();
     await page.keyboard.press("Escape");
     await command("运行详情");
-    await expect(page.locator("#main [data-pane]")).toHaveAttribute(
+    await expect(page.locator("[data-run]")).toHaveAttribute("data-run", id!);
+    await page.keyboard.press("Escape");
+    await expect(other.locator("textarea")).toHaveValue("right");
+    await expect(page.locator("#main [data-pane]")).not.toHaveAttribute(
       "data-pane",
       id!,
     );
-    await expect(page.locator("#main textarea")).toHaveValue("right");
-    await expect(page.locator("#right .tab.active")).toBeVisible();
     await page.keyboard.press("Control+k");
     await page.locator("#query").fill("快捷键");
     await page.locator("#query").press("Enter");
@@ -816,6 +867,7 @@ test("a profile edited elsewhere during review requires a fresh choice before sa
     });
     await page.locator("#nav footer .navitem").last().click();
     await page.locator(".sections").getByText("Agent 与模型").click();
+    await page.locator(".projectProfiles summary").click();
     await page.getByLabel("编辑配置").click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("配置名称").fill("local edit");
@@ -882,6 +934,518 @@ test("turn parameters have an explicit apply and reset independent of the sessio
     await expect(pill).toHaveCount(0);
     await expect(page.locator(".modelName")).toContainText("Example");
     await expect(draft).toHaveValue("next");
+    expect(writes).toEqual([]);
+  });
+});
+
+test("composer echo delay", async ({ page }) => {
+  page.setDefaultTimeout(3000);
+  await run(page, async () => {
+    const s = sessions[0]!,
+      binding = {
+        ...s,
+        host: native.host,
+        root: native.root,
+        provider: "codex",
+        bindingId: "binding" + s.id,
+        effort: "low",
+      };
+    await page.route("**/capabilities*", (r) =>
+      r.fulfill({ json: report(binding, s.id, 1) }),
+    );
+    await page.route("**/commands", async (r) => {
+      await new Promise((res) => setTimeout(res, 950));
+      await r.fulfill({
+        status: 404,
+        json: {
+          kind: "error",
+          version: 1,
+          code: "NOT_FOUND",
+          message: "Not found",
+          retryable: false,
+          requestId: r.request().postDataJSON().id,
+        },
+      });
+    });
+    await page.locator(".thread .entry").first().click();
+    const draft = page.locator("[data-pane] textarea").first();
+    await draft.fill("sample text echo");
+    await page.waitForTimeout(200);
+    const sending = page.waitForRequest("**/commands", { timeout: 3000 });
+    await page.locator("button.send").click();
+    await sending;
+    const pending = page.locator(".conversation [data-pending]");
+    await expect(pending).toContainText("sample text echo", { timeout: 700 });
+    await expect(pending).toHaveCount(0);
+    await expect(draft).toHaveValue("sample text echo");
+  });
+});
+test("thinking and display", async ({ page }) => {
+  page.setDefaultTimeout(3000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await run(page, async () => {
+    const s = sessions[0]!,
+      sid = s.id,
+      turnId = "d".repeat(32),
+      bindingId = "binding" + sid,
+      attribution = { actor: { actorId: "lin", clientKind: "web" } };
+    let snapshotAhead = false,
+      races = 0,
+      answer = false,
+      state = "active",
+      serial = 0;
+    await page.route("**/events?*", (r) => {
+      if (snapshotAhead && !answer) races++;
+      const after = Number(
+        new URL(r.request().url()).searchParams.get("afterSeq"),
+      );
+      const event = {
+        kind: "event",
+        version: 1,
+        sessionId: sid,
+        turnId,
+        requestId: "dispatch",
+        itemId: "answer",
+        attribution,
+        timestamp: "2026-01-01T00:00:00Z",
+      };
+      return r.fulfill({
+        json: {
+          serverId: auth.serverId,
+          sessionId: sid,
+          epoch: "e",
+          throughSeq: answer ? 2 : 0,
+          highSeq: answer ? 2 : 0,
+          items: answer
+            ? [
+                {
+                  ...event,
+                  seq: 1,
+                  type: "message.started",
+                  payload: { role: "assistant" },
+                },
+                {
+                  ...event,
+                  seq: 2,
+                  type: "message.delta",
+                  payload: { text: "body line\n".repeat(45) },
+                },
+              ].slice(after)
+            : [],
+        },
+      });
+    });
+    await page.route("**/snapshot*", (r) =>
+      r.fulfill({
+        json: {
+          serverId: auth.serverId,
+          sessionId: sid,
+          epoch: "e",
+          throughSeq: answer || snapshotAhead ? 2 : 0,
+          revision: 1,
+          binding: {
+            ...s,
+            host: native.host,
+            root: native.root,
+            provider: "codex",
+            bindingId,
+            effort: "low",
+          },
+          activeTurn: { turnId, state: "running", attribution },
+          recentItems: [],
+          openItems:
+            answer || snapshotAhead
+              ? [
+                  {
+                    turnId,
+                    itemId: "answer",
+                    kind: "message",
+                    role: "assistant",
+                    text: "body line\n".repeat(45),
+                    attribution,
+                  },
+                ]
+              : [],
+          display: {
+            kind: "display",
+            type: "display.updated",
+            serial: ++serial,
+            version: 1,
+            sessionId: sid,
+            bindingId,
+            throughSeq: answer || snapshotAhead ? 2 : 0,
+            items: [
+              {
+                key: "rate.output",
+                kind: "metric",
+                scope: "turn",
+                source: "native",
+                turnId,
+                value: 36.2,
+                unit: "tok/s",
+              },
+              {
+                key: "context.percent",
+                kind: "metric",
+                scope: "binding",
+                source: "native",
+                value: 45,
+                unit: "%",
+              },
+            ],
+            thinking: {
+              status: state,
+              text: "thought\n".repeat(20),
+              revision: serial,
+              turnId,
+              limited: false,
+            },
+          },
+        },
+      }),
+    );
+    await page.locator(".thread .entry").first().click();
+    await page.locator(".stream").waitFor();
+    const meter = page.locator(".runDetails");
+    await expect(meter).toContainText("36.2 tok/s");
+    await expect(meter).toContainText("45%");
+    const bottom = () =>
+      page
+        .locator(".log")
+        .evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    await expect.poll(bottom).toBeLessThan(3);
+    const peek = page.locator(".peek");
+    if ((await peek.getAttribute("aria-expanded")) === "false")
+      await peek.dispatchEvent("click");
+    await expect.poll(bottom).toBeLessThan(3);
+    const body = page.locator(".flowBody");
+    await expect(body).toBeVisible();
+    // Snapshot outruns the event page. Pause and the expanded body must survive.
+    await body.press("Home");
+    snapshotAhead = true;
+    await expect(page.locator(".stream .follow")).toBeVisible();
+    await expect.poll(() => races).toBeGreaterThan(1);
+    await expect(peek).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator(".stream .follow")).toBeVisible();
+    answer = true;
+    await expect(page.locator("article.answer")).toBeVisible();
+    await expect(peek).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(bottom).toBeLessThan(3);
+    await body.press("Home");
+    await expect(page.locator(".stream .follow")).toBeVisible();
+    await body.press("End");
+    await expect(page.locator(".stream .follow")).toHaveCount(0);
+    state = "ended";
+    await expect(page.locator(".stream.settled .peek")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await expect(page.locator(".stream.settled .flowState")).toContainText(
+      /· \d+/,
+    );
+    await peek.click();
+    await expect(body).toContainText("thought");
+    await expect.poll(bottom).toBeGreaterThan(100);
+  });
+});
+test("suggestions follow caret and dismiss when focus leaves", async ({
+  page,
+}) => {
+  page.setDefaultTimeout(3000);
+  await run(page, async () => {
+    const draft = page.locator("#main textarea").first();
+    await draft.fill("start  end");
+    await draft.press("Home");
+    for (let i = 0; i < 6; i++) await draft.press("ArrowRight");
+    await draft.press("/");
+    await expect(page.locator(".suggest")).toBeVisible();
+    await draft.press("Escape");
+    await expect(page.locator(".suggest")).toHaveCount(0);
+    await draft.press("Backspace");
+    await draft.press("/");
+    await page.locator(".thinkPref").click();
+    await expect(page.locator(".suggest")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(draft).toHaveValue("start / end");
+  });
+});
+
+test("host setup rechecks sign-in and remembers the agent without creating a session", async ({
+  page,
+}) => {
+  await run(page, async (writes) => {
+    let ok = false;
+    await page.route("**/projects/agents?provider=rpi", (r) =>
+      r.fulfill({
+        json: {
+          provider: "rpi",
+          status: ok ? "ready" : "signedOut",
+          host: "worker",
+          modelCount: ok ? 2 : 0,
+          login: "rpi auth login <provider>",
+        },
+      }),
+    );
+    const open = async () => {
+      await page.locator("#nav footer .navitem").last().click();
+      await page.locator(".sections").getByText("Agent 与模型").click();
+    };
+    await open();
+    await page.locator(".agentGrid button").filter({ hasText: "RPi" }).click();
+    const setup = page.getByRole("dialog").filter({ hasText: "worker" });
+    await expect(setup).toContainText("lin");
+    await expect(setup.locator("code")).toContainText("auth login");
+    await expect(setup.locator(".primary")).toHaveCount(0);
+    await setup.locator("input").fill("example");
+    await expect(setup.locator("code")).toHaveText("rpi auth login example");
+    const recheck = setup.getByRole("button", { name: "重新检查" });
+    await recheck.click();
+    await expect(recheck).toBeEnabled();
+    await expect(recheck).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(setup).toHaveCount(0);
+    await page.locator(".agentGrid button").filter({ hasText: "RPi" }).click();
+    await expect(setup.locator("code")).toContainText("auth login");
+    ok = true;
+    await recheck.click();
+    await setup.getByText("添加并设为默认").click();
+    await expect(page.locator(".agentHub .option")).toContainText("RPi");
+    await page.reload();
+    await open();
+    await expect(page.locator(".agentHub .option")).toContainText("RPi");
+    expect(writes).toEqual([]);
+  });
+});
+
+test("a launch rejects checkout drift and displays the new branch without losing input", async ({
+  page,
+}) => {
+  await run(page, async (writes) => {
+    let branch = "base";
+    await page.route("**/git/status", (r) =>
+      r.fulfill({
+        json: {
+          branch,
+          head: "a".repeat(40),
+          staged: [],
+          changes: [],
+          revision: 1,
+        },
+      }),
+    );
+    await page.locator(".project button").last().click();
+    await expect(page.locator(".targetInfo")).toContainText("base");
+    const draft = page.locator("#main textarea").first();
+    await draft.fill("check this target");
+    branch = "changed";
+    await draft.press("Enter");
+    await expect(page.locator(".targetInfo")).toContainText("changed");
+    await expect(draft).toHaveValue("check this target");
+    await expect(page.locator("#main [role=alert]")).toContainText("HEAD");
+    expect(writes).toEqual([]);
+  });
+});
+
+test("side launch and document drops follow focus without duplicating files", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await run(page, async (writes) => {
+    await page.locator(".thread .entry").first().click();
+    await page.locator("#main [data-pane]").waitFor();
+    const main = page.locator("#main textarea").first();
+    await main.fill("keep original");
+    const previous = page.locator(".thread .entry").nth(1);
+    await previous.click({ modifiers: ["Shift"] });
+    const secondary = page.locator("#right [data-pane] textarea").first();
+    await secondary.fill("return to this later");
+    await page
+      .locator(".project button")
+      .last()
+      .click({ modifiers: ["Shift"] });
+    const peer = page.locator("#right textarea").first();
+    await expect(page.locator("#right .modelName")).toContainText("Example");
+    await peer.fill("second");
+    await expect(peer).toBeFocused();
+    const drop = (selector: string, name: string) =>
+      page
+        .locator(selector)
+        .first()
+        .evaluate((node, name) => {
+          const dataTransfer = new DataTransfer();
+          dataTransfer.items.add(
+            new File(["example"], name, { type: "text/plain" }),
+          );
+          return !node.dispatchEvent(
+            new DragEvent("drop", {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer,
+            }),
+          );
+        }, name);
+    expect(await drop("#nav", "right.txt")).toBe(true);
+    await expect(page.locator("#right .chips .pill")).toHaveCount(1);
+    expect(await drop("#main .log", "main.txt")).toBe(true);
+    await expect(page.locator("#main .chips")).toContainText("main.txt");
+    await expect(peer).toHaveValue("second");
+    await expect(main).toHaveValue("keep original");
+    await previous.click({ modifiers: ["Shift"] });
+    await expect(secondary).toHaveValue("return to this later");
+    await expect(main).toHaveValue("keep original");
+    expect(writes).toEqual([]);
+  });
+});
+test("grant inspection and revocation survive unavailable capabilities", async ({
+  page,
+}) => {
+  await run(page, async () => {
+    let grant = true,
+      revoked = 0;
+    await page.route("**/capabilities*", (r) => r.fulfill({ status: 503 }));
+    await page.route("**/read-grants", (r) => {
+      const s = sessions.find((x) => r.request().url().includes(x.id))!;
+      if (r.request().method() === "PUT") {
+        expect(r.request().postDataJSON().mode).toBe("ask");
+        grant = false;
+        revoked++;
+      }
+      return r.fulfill({
+        json: {
+          sessionId: s.id,
+          bindingId: "binding" + s.id,
+          version: grant ? 1 : 2,
+          revision: 1,
+          acl: 1,
+          policy: 1,
+          project: 1,
+          workspace: grant,
+          file: null,
+          enabled: true,
+          pending: null,
+        },
+      });
+    });
+    await page.locator(".thread .entry").nth(1).click();
+    const mode = page.getByLabel("会话权限");
+    await expect(mode).toContainText("读取免审批");
+    await mode.click();
+    await page
+      .locator("#layer .option")
+      .filter({ hasText: "撤销这条授权" })
+      .click();
+    await expect(mode).toContainText("需要时询问");
+    expect(revoked).toBe(1);
+  });
+});
+
+test("a session with startup-only reasoning keeps its level across pointer and keyboard input", async ({
+  page,
+}) => {
+  await run(page, async (writes) => {
+    const s = sessions[0]!;
+    const binding = {
+      ...s,
+      host: native.host,
+      root: native.root,
+      provider: "codex",
+      bindingId: "binding" + s.id,
+      effort: "low",
+    };
+    await page.route("**/capabilities*", (r) =>
+      r.fulfill({
+        json: {
+          ...report(binding, s.id, 1),
+          composer: { ...native.composer, catalogModels: false },
+        },
+      }),
+    );
+    const loaded = page.waitForResponse("**/capabilities*");
+    await page.locator(".thread .entry").first().click();
+    await loaded;
+    const draft = page.locator("[data-pane] textarea").first();
+    await draft.fill("keep this text");
+    const level = page.locator('[data-hint="思考强度"]');
+    await level.click();
+    const menu = page.locator("#layer");
+    await expect(menu).toContainText("请另开会话");
+    await expect(menu.locator(".option")).toHaveCount(1);
+    await menu.locator(".option").click();
+    await expect(level).toContainText("低");
+    await page.locator(".modelName").click();
+    const other = menu
+      .locator("#modelList .option")
+      .filter({ hasText: "Second" });
+    await expect(other).toBeDisabled();
+    const search = menu.locator("#modelSearch");
+    await search.press("ArrowDown");
+    await search.press("Enter");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".modelName")).toContainText("Example");
+    await expect(level).toContainText("低");
+    await expect(draft).toHaveValue("keep this text");
+    expect(writes).toEqual([]);
+  });
+});
+
+test("late file lookup leaves focus and suggestions in the other pane", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await run(page, async (writes) => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/tree", (r) =>
+      r.fulfill({
+        json: {
+          items: [{ name: "example.txt", kind: "file" }],
+          nextCursor: null,
+        },
+      }),
+    );
+    await page.route("**/inputs/context", async (r) => {
+      await held;
+      await r.fulfill({
+        json: {
+          sessionId: sessions[1]!.id,
+          items: [
+            {
+              name: "example.txt",
+              path: "example.txt",
+              mediaType: "text/plain",
+              size: 1,
+              sha256: "a".repeat(64),
+              version: "b".repeat(64),
+            },
+          ],
+        },
+      });
+    });
+    await page.locator(".thread .entry").first().click();
+    const left = page.locator("#main [data-pane] textarea");
+    await left.fill("first");
+    await page
+      .locator(".thread .entry")
+      .nth(1)
+      .click({ modifiers: ["Shift"] });
+    const right = page.locator("#right [data-pane] textarea");
+    await right.fill("second @");
+    const read = page.waitForRequest("**/inputs/context");
+    await page.locator("#right .suggest .option").first().click();
+    await read;
+    await left.fill("first @");
+    const suggestions = page.locator("#main .suggest");
+    await expect(suggestions).toBeVisible();
+    release();
+    await expect(page.locator("#right .chips")).toContainText("example.txt");
+    await expect(right).toHaveValue("second ");
+    await expect(left).toBeFocused();
+    await expect(suggestions).toBeVisible();
+    await page.keyboard.type("x");
+    await expect(left).toHaveValue("first @x");
+    await expect(right).toHaveValue("second ");
     expect(writes).toEqual([]);
   });
 });

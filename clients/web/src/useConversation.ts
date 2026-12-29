@@ -1,3 +1,5 @@
+import type { TurnInputs } from "./turnInputs";
+import { msg } from "./i18n";
 import type { Permission } from "./presentation";
 import { toast, useText } from "./UI";
 import {
@@ -43,6 +45,7 @@ export function useConversation(
   const [working, pause] = useState(false);
   const [state, set] = useState(() => initial(room));
   const latest = useRef(state);
+  const thinking = useRef<{ turnId: string; start: number } | null>(null);
   const older = useRef(Infinity);
   const configurable = /^mock(-[a-z0-9]{1,24})?$/.test(state.profile);
   const [saved] = useState(() => drafts.open(room));
@@ -85,7 +88,7 @@ export function useConversation(
   const [connection, online] = useState<
     false | { display: Display | undefined }
   >(false);
-  const connected = !!connection;
+  const connected = !!connection && state.high === state.through;
   const [retry, wake] = useState(0);
 
   const [pending, wait] = useState(false);
@@ -159,6 +162,27 @@ export function useConversation(
         }
         const view = display && display.serial >= serial ? display : undefined;
         if (view) serial = view.serial;
+        // A display row can unmount while the event cursor catches up. Measure
+        // across those gaps within the same authorized conversation.
+        const signal = view?.thinking;
+        if (signal && (!next.active || next.active.turnId === signal.turnId)) {
+          const start = thinking.current;
+          if (signal.status === "active" || signal.status === "receiving") {
+            if (start?.turnId !== signal.turnId)
+              thinking.current = {
+                turnId: signal.turnId,
+                start: performance.now(),
+              };
+          } else if (start?.turnId === signal.turnId) {
+            saved.save({
+              elapsed: {
+                turnId: signal.turnId,
+                seconds: Math.round((performance.now() - start.start) / 1000),
+              },
+            });
+            thinking.current = null;
+          }
+        }
         // Acknowledgement precedes native dispatch. Only a synchronized,
         // authorized refusal of this exact start can recover the text.
         const sent = saved.data.composition.submitted;
@@ -187,7 +211,7 @@ export function useConversation(
         }
         // A stale decision still explains a conflict during the same turn.
         // Clear it only after observing a subsequent turn on this binding.
-        if (next.native?.provider === "claude" && next.high === next.through) {
+        if (next.native && next.high === next.through) {
           notify((current) => {
             const turn = current?.decisionTurn;
             if (
@@ -208,7 +232,7 @@ export function useConversation(
         latest.current = next;
 
         set(next);
-        online(next.high === next.through ? { display: view } : false);
+        online({ display: view });
         timer = window.setTimeout(
           poll,
           next.high > next.through ? 0 : next.active ? 110 : 600,
@@ -248,9 +272,7 @@ export function useConversation(
       const key =
         command +
         (state.revision > target.revision ? ":advanced" : "") +
-        ((state.native?.provider === "pi" ||
-          state.native?.provider === "rpi") &&
-        (target.type === "turn.steer" || target.type === "turn.follow_up")
+        (target.type === "turn.steer" || target.type === "turn.follow_up"
           ? ":" +
             (state.active?.turnId === target.turnId
               ? state.active?.state
@@ -303,7 +325,7 @@ export function useConversation(
   const readOnly =
     state.shared || state.archived || state.profile === "rpi-history";
   const canAppend =
-    (state.native?.provider === "pi" || state.native?.provider === "rpi") &&
+    (state.controls.steer || state.controls.followUp) &&
     anotherInput(saved.data.composition, state.active?.turnId);
   const current = connected && !pending && state.revision >= ack;
   const frozen = working || !!state.handoff;
@@ -322,7 +344,11 @@ export function useConversation(
     wake((n) => n + 1);
   }
   const t = useText();
-  async function submit(action: Action, repeat?: string) {
+  async function submit(
+    action: Action,
+    repeat?: string,
+    effective?: TurnInputs,
+  ) {
     // Restrictive presentation modes must never fall back to a normal turn,
     // including delayed uploads, retries and alternate composer actions.
     const guard = saved.data.permission ?? "ask";
@@ -342,12 +368,7 @@ export function useConversation(
         action.payload.overrides.permissionMode === "plan"
       )
     ) {
-      toast(
-        t(
-          "Switch to Ask when needed before continuing.",
-          "请先切回需要时询问。",
-        ),
-      );
+      toast(msg(t, "useconversation.switchToAskWhenNeededBeforeContinuing"));
       return;
     }
     const response =
@@ -379,39 +400,17 @@ export function useConversation(
     )
       return;
     if (!fitsCommand(state, action)) {
-      toast(
-        t(
-          "Message too large. Shorten it and try again.",
-          "消息过长，请缩短后重试。",
-        ),
-      );
+      toast(msg(t, "pane.messageTooLargeShortenItAndTry"));
       return;
     }
-    if (
-      delivery &&
-      !plainMessage(
-        action.payload.content[0]!.text,
-        true,
-        state.native?.provider,
-      )
-    ) {
-      toast(
-        t(
-          "Use plain text up to 4096 bytes for live or queued messages.",
-          "引导、补充和排队消息请使用不超过 4096 字节的纯文本。",
-        ),
-      );
+    if (delivery && !plainMessage(action.payload.content[0]!.text)) {
+      toast(msg(t, "useconversation.usePlainTextUpTo4096Bytes"));
       return;
     }
     try {
       validateCommand(state, action);
     } catch {
-      toast(
-        t(
-          "Check the request and current turn. Nothing was sent.",
-          "请检查请求和当前轮次。未发送。",
-        ),
-      );
+      toast(msg(t, "useconversation.checkTheRequestAndCurrentTurnNothing"));
       return;
     }
     sending.current = true;
@@ -426,7 +425,9 @@ export function useConversation(
         action.payload.content[0]?.type === "native_command" &&
         action.payload.content[0].name === "compact";
       const inputs =
-        repeat === undefined ? saved.data.composition.inputs : undefined;
+        repeat === undefined
+          ? (effective ?? saved.data.composition.inputs)
+          : undefined;
       compose({
         ...(!compact &&
           repeat === undefined && {
@@ -504,7 +505,7 @@ export function useConversation(
           !refused && {
             target: expected(state, action),
           }),
-        ...(state.native?.provider === "claude" &&
+        ...(state.native &&
           state.active &&
           (action.type === "approval.respond" ||
             action.type === "input.respond") && {

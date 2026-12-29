@@ -190,6 +190,7 @@ pub(crate) enum Output {
     Listed(Vec<Project>, Option<ProjectId>),
     Histories(Vec<crate::domain::history::Metadata>),
     Workspaces {
+        root: Option<String>,
         primary: Workspace,
         busy: bool,
         trees: Vec<RegisteredWorktree>,

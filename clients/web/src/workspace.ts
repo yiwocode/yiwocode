@@ -108,6 +108,19 @@ export function parseReview(query: Query, data: Data) {
           !data.text.includes("\u0000") &&
           sequence(data.offset) === query.offset,
       );
+      const firstLine =
+        data.firstLine === undefined
+          ? query.offset
+            ? undefined
+            : 1
+          : sequence(data.firstLine);
+      const previous =
+        data.previousOffset == null ? undefined : sequence(data.previousOffset);
+      check(
+        (firstLine === undefined ||
+          (firstLine >= 1 && firstLine <= query.offset + 1)) &&
+          (previous === undefined || previous < query.offset),
+      );
       const length = bytes(data.text);
       const end = query.offset + length;
       check(
@@ -122,6 +135,8 @@ export function parseReview(query: Query, data: Data) {
         query,
         size,
         content: data.text,
+        firstLine,
+        previous,
         next: end === size ? null : end,
       } as const;
     }

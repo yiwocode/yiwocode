@@ -27,12 +27,12 @@ export function useReading(
   useLayoutEffect(() => {
     const el = log.current;
     const input = composer.current;
-    if (!el || !input) return;
+    if (!el) return;
     let width = 0,
       height = 0,
       placed = 0;
     function position() {
-      if (!el || !input) return;
+      if (!el) return;
       const visible = width > 0 && height > 0;
       width = el.clientWidth;
       height = el.clientHeight;
@@ -42,7 +42,7 @@ export function useReading(
       const { reading, focus } = saved.data;
       const active = document.activeElement;
       if (!visible && (active?.contains(el) || active?.matches(":disabled"))) {
-        (focus === "log" || input.disabled ? el : input).focus({
+        (focus === "log" || !input || input.disabled ? el : input).focus({
           preventScroll: true,
         });
       }
@@ -85,7 +85,9 @@ export function useReading(
     function unfold(event: MouseEvent) {
       const row =
         event.target instanceof Element
-          ? event.target.closest<HTMLElement>(".trace details:not([open])")
+          ? event.target
+              .closest<HTMLElement>(".trace details:not([open])")
+              ?.closest<HTMLElement>("[data-seq]")
           : null;
       if (!el || !row || saved.data.reading) return;
       saved.save({
@@ -140,8 +142,17 @@ export function useReading(
         input?.clientWidth &&
         input.value === saved.data.composition.draft &&
         !input.disabled
-      )
-        saved.save({ selection: selection(input) });
+      ) {
+        const next = selection(input),
+          old = saved.data.selection;
+        if (
+          !old ||
+          old.start !== next.start ||
+          old.end !== next.end ||
+          old.direction !== next.direction
+        )
+          saved.save({ selection: next });
+      }
     }
     const onLog = () => saved.save({ focus: "log" });
     const onComposer = () => saved.save({ focus: "composer" });
@@ -152,27 +163,35 @@ export function useReading(
     // Restore before any focus event, including on an initially hidden
     // thread. A user can type before the first visible resize callback.
     const range = saved.data.selection;
-    if (range && !input.disabled)
+    if (range && input && !input.disabled)
       input.setSelectionRange(range.start, range.end, range.direction);
     restore.current = position;
     position();
     const observer = new ResizeObserver(position);
     observer.observe(el);
+    const body = el.querySelector(".conversation");
+    if (body) observer.observe(body);
+    const updates = new MutationObserver(() => {
+      const content = el.querySelector(".conversation");
+      if (content) observer.observe(content);
+    });
+    updates.observe(el, { childList: true });
     el.addEventListener("scroll", scroll);
     el.addEventListener("click", unfold, true);
     el.addEventListener("focus", onLog);
-    input.addEventListener("focus", onComposer);
-    input.addEventListener("selectionchange", caret);
-    input.addEventListener("blur", caret);
+    input?.addEventListener("focus", onComposer);
+    input?.addEventListener("selectionchange", caret);
+    input?.addEventListener("blur", caret);
     window.addEventListener("pagehide", flush);
     return () => {
       observer.disconnect();
+      updates.disconnect();
       el.removeEventListener("scroll", scroll);
       el.removeEventListener("click", unfold, true);
       el.removeEventListener("focus", onLog);
-      input.removeEventListener("focus", onComposer);
-      input.removeEventListener("selectionchange", caret);
-      input.removeEventListener("blur", caret);
+      input?.removeEventListener("focus", onComposer);
+      input?.removeEventListener("selectionchange", caret);
+      input?.removeEventListener("blur", caret);
       window.removeEventListener("pagehide", flush);
     };
   }, [saved, composer]);

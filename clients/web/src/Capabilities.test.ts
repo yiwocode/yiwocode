@@ -1,3 +1,4 @@
+import { availableModel } from "./Capabilities";
 import { expect, test } from "vitest";
 import { validLocal } from "./structured";
 import { parseReport } from "./Capabilities";
@@ -56,7 +57,7 @@ test("observed MCP names are scoped data, never command entries", () => {
   const result = parseReport(data, room);
   expect(result.observed).toEqual(data.observedMcpTools);
   expect(result.features.has(data.observedMcpTools[0]!)).toBe(false);
-  expect(() => parseReport(data, state)).toThrow();
+  expect(parseReport(data, state).observed).toEqual(data.observedMcpTools);
   expect(() =>
     parseReport({ ...data, observedMcpTools: ["mcp__bad\nname"] }, room),
   ).toThrow();
@@ -114,12 +115,12 @@ test("queue text rejects control tokens, unverified literals and embedded NULs",
     "a\0b",
     "\uFEFF/model",
   ])
-    expect(plainMessage(draft, true, "pi")).toBe(false);
-  for (const provider of ["grok", "acp"])
-    expect(plainMessage(" !cmd", false, provider)).toBe(false);
-  expect(plainMessage("//literal", false, "rpi")).toBe(false);
-  expect(plainMessage("//literal", true, "pi")).toBe(true);
-  expect(plainMessage("Explain /model", false, "rpi")).toBe(true);
+    expect(plainMessage(draft)).toBe(false);
+  expect(plainMessage(" !cmd", false, false)).toBe(false);
+  expect(plainMessage(" !cmd", false, true)).toBe(true);
+  expect(plainMessage("//literal", false)).toBe(false);
+  expect(plainMessage("//literal", true)).toBe(true);
+  expect(plainMessage("Explain /model", false)).toBe(true);
 });
 
 test("session tree checks binding, ancestry and capability before showing positions", () => {
@@ -266,4 +267,104 @@ test("next-turn defaults never carry unrecognized host data", () => {
       ),
     ).toThrow();
   }
+});
+
+test("adapter transport and live capability decisions follow the current report", () => {
+  const composer = {
+    optionalReads: true,
+    project: true,
+    device: false,
+    catalogModels: true,
+    profileSlots: false,
+    plan: true,
+    syntax: "structured",
+    handoffTargets: ["claude"],
+    handoffEffort: "default",
+  };
+  const defaults = {
+    retry: true,
+    autoCompact: false,
+    steer: "all",
+    followUp: "one-at-a-time",
+    hostTools: ["read"],
+  };
+  for (const provider of [
+    "codex",
+    "pi",
+    "rpi",
+    "grok",
+    "agy",
+    "claude",
+  ] as const) {
+    const room = { ...state, native: { ...state.native!, provider } };
+    const result = parseReport(
+      { ...valid, composer, turnDefaults: defaults },
+      room,
+    );
+    expect(result.composer).toMatchObject(composer);
+    expect(result.defaults).toEqual(defaults);
+    expect(
+      parseReport(
+        { ...valid, composer: { ...composer, optionalReads: false } },
+        room,
+      ).composer?.optionalReads,
+    ).toBe(false);
+    expect(() =>
+      parseReport({ ...valid, composer: { ...composer, plan: "false" } }, room),
+    ).toThrow();
+  }
+});
+
+test("turn model catalogs can report standalone IDs without a provider prefix", () => {
+  const model = "example-v2";
+  const room = { ...state, native: { ...state.native!, model } };
+  const report = {
+    ...valid,
+    model,
+    capabilityCatalog: {
+      mode: "native",
+      features: { "model.set": row, "model.cycle": row },
+    },
+    turnCycle: [
+      { id: model, efforts: ["low"] },
+      { id: "example-v3", efforts: ["high"] },
+    ],
+  };
+  expect(parseReport(report, room).turnCycle).toEqual(report.turnCycle);
+  expect(() =>
+    parseReport(
+      {
+        ...report,
+        turnCycle: [report.turnCycle[0], { id: "bad id", efforts: ["high"] }],
+      },
+      room,
+    ),
+  ).toThrow();
+});
+
+test("a startup effort stays visible without granting a turn override", () => {
+  const report = parseReport(
+    { ...valid, capabilityCatalog: { mode: "native", features: {} } },
+    state,
+  );
+  expect(
+    availableModel(report, binding.model, binding.model, binding.effort),
+  ).toBe(true);
+  expect(availableModel(report, binding.model, binding.model, "high")).toBe(
+    false,
+  );
+  expect(
+    availableModel(
+      parseReport(
+        {
+          ...valid,
+          capabilityCatalog: { mode: "native", features: { reasoning: row } },
+        },
+        state,
+      ),
+      binding.model,
+      binding.model,
+      "high",
+    ),
+  ).toBe(true);
 });

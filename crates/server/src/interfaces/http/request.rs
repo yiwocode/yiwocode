@@ -127,7 +127,8 @@ impl<'a> Source<'a> {
                     .strip_prefix("/api/v")
                     .and_then(|rest| rest.split_once('/'))
                     .is_some_and(|(_, path)| {
-                        super::administration::route(req.method(), path).is_some()
+                        (req.method() == hyper::Method::GET && path == "projects/agents")
+                            || super::administration::route(req.method(), path).is_some()
                             || super::workspace::route(path).is_some()
                             || (req.method() == hyper::Method::GET
                                 && yiwocode_protocol::native::listing::Lookup::decode(

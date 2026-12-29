@@ -129,7 +129,7 @@ async function gitConfirm(drop: boolean) {
     } else {
       await expect(
         page.getByRole("dialog").last().getByRole("alert"),
-      ).toContainText("Could not verify");
+      ).toContainText("The checkout, index or write conditions changed");
       await expect(confirm).toBeDisabled();
       await page.getByRole("dialog").last().getByText("Cancel").click();
     }
@@ -216,7 +216,7 @@ async function replacements(arg: string) {
     index = i;
     // The active turn polls on its own. Starting another refresh here can
     // supersede a request while the browser is still fulfilling it.
-    const rows = panel.locator(".card .row");
+    const rows = panel.locator(".card .row, .miniReadout");
     await expect(rows).toHaveCount(view.items.length);
     for (const name of view.visible) await expect(panel).toContainText(name);
     for (const name of view.absent) await expect(panel).not.toContainText(name);
@@ -329,6 +329,16 @@ async function command(op: string, arg: string) {
       await page.goto(origin);
       await enterAccount("admin");
       break;
+    case "git-protected": {
+      await page.getByLabel("View changes").click();
+      const row = page
+        .locator(".patchTop")
+        .filter({ has: page.getByText("file", { exact: true }) });
+      await expect(row.getByLabel("Unstage", { exact: true })).toBeDisabled();
+      await page.getByLabel("Close panel").click();
+      await expect(page.locator("#right .inside")).toHaveCount(0);
+      break;
+    }
     case "git-preview":
       return gitPreview(arg);
     case "git-confirm":
@@ -385,7 +395,9 @@ async function command(op: string, arg: string) {
       await page.goto(origin);
       await enterAccount("admin");
       await page.locator("#nav footer .navitem").last().click();
-      await page.getByLabel("Language", { exact: true }).selectOption("zh");
+      await page
+        .getByLabel("Language", { exact: true })
+        .selectOption("zh-Hans");
       await page.locator(".sections .navitem").nth(1).click();
       await page.locator(".swatch").nth(1).click();
       await expect(page.locator("html")).toHaveClass(/dark/);
@@ -475,7 +487,20 @@ async function command(op: string, arg: string) {
       for (const [i, record] of records.entries()) {
         const row = rows.nth(i);
         await row.locator("summary").click();
-        for (const field of record) await expect(row).toContainText(field);
+        for (const field of record.slice(0, 3))
+          await expect(row).toContainText(field);
+        const metrics = row.locator(".row");
+        await expect(metrics).toHaveCount(record.length - 3);
+        for (const field of record.slice(3)) {
+          const [key, scope, count, unit, method] = field.split(" ");
+          const metric = metrics.filter({
+            hasText: new RegExp(key + " " + scope, "i"),
+          });
+          await expect(metric).toHaveCount(1);
+          await expect(metric).toContainText(
+            new RegExp(method + " · " + count + " " + unit, "i"),
+          );
+        }
       }
       await expect(page.locator("body")).not.toContainText("Private turn note");
       break;
@@ -524,7 +549,9 @@ async function command(op: string, arg: string) {
       const count = Number(arg) / 17;
       if (op === "read") {
         await expect(
-          page.locator(".conversation .user,.conversation .replyText"),
+          page.locator(
+            ".conversation .user .requestText,.conversation .replyText",
+          ),
         ).toHaveText(
           ["first", "Mock reply.", "second", "Mock reply."].slice(0, count * 2),
         );

@@ -391,7 +391,10 @@ export function applyPage(
     }
     const entry = {
       seq: last,
-      ...(event.type === "turn.completed" && { source: event.actor }),
+      ...(event.type === "turn.completed" && {
+        source: event.actor,
+        ...("usage" in event && event.usage?.length && { usage: event.usage }),
+      }),
       turnModel: event.turnModel,
       timestamp: event.timestamp,
       label: event.label,
@@ -436,29 +439,17 @@ export function applyPage(
         }),
         fragment,
         ...(entry.type === "turn.failed" &&
-          next.native.provider === "pi" &&
           event.payload.contextOverflow === true && { contextOverflow: true }),
-        ...(((entry.type === "dispatch.unknown" &&
-          next.native.provider === "grok") ||
-          (entry.type === "turn.failed" && next.native.provider === "pi")) &&
+        ...((entry.type === "dispatch.unknown" ||
+          entry.type === "turn.failed") &&
           event.payload.rateLimited === true && { rateLimited: true }),
-        ...((next.native.provider === "acp" ||
-          next.native.provider === "agy" ||
-          next.native.provider === "grok" ||
-          ((next.native.provider === "pi" || next.native.provider === "rpi") &&
-            entry.type === "turn.failed")) &&
-          event.payload.permissionDenied === true && {
-            permissionDenied: true,
-          }),
-        ...((next.native.provider === "codex" ||
-          next.native.provider === "claude" ||
-          next.native.provider === "pi" ||
-          next.native.provider === "rpi") &&
-          entry.type === "turn.cancelling" &&
+        ...(event.payload.permissionDenied === true && {
+          permissionDenied: true,
+        }),
+        ...(entry.type === "turn.cancelling" &&
           event.payload.unsupportedQuestion === true && {
             unsupportedQuestion: true,
           }),
-        ...("usage" in event && event.usage?.length && { usage: event.usage }),
         ...(entry.type.startsWith("agent.") && {
           agentId: text(event.payload.agentId),
         }),
@@ -646,7 +637,12 @@ export async function advance(
       };
     // Do not arm an action until its snapshot and the event cursor agree.
     check(visible.through > next.through);
-    return { next: { ...next, high: Math.max(next.high, visible.through) } };
+    // The fresh snapshot authorizes this display even during cursor catch-up.
+    // Input remains disabled until history reaches the same high-water mark.
+    return {
+      next: { ...next, high: Math.max(next.high, visible.through) },
+      display,
+    };
   } catch (error) {
     if (!(error instanceof Failure) || ![0, 410].includes(error.status))
       throw error;

@@ -3,6 +3,8 @@ import { Failure, request, type Identity } from "./api";
 import type { Snapshot } from "./sessions";
 
 type Policy = {
+  sid: string;
+  bindingId: string;
   version: number;
   revision: number;
   policy: number;
@@ -47,6 +49,8 @@ function parse(data: Record<string, unknown>, state: Snapshot): Policy {
   )
     throw new Failure(0);
   return {
+    sid: state.sid,
+    bindingId: state.bindingId,
     version,
     revision,
     policy,
@@ -58,18 +62,31 @@ function parse(data: Record<string, unknown>, state: Snapshot): Policy {
     pending,
   };
 }
-export function useGrants(user: Identity, state: Snapshot, ready: boolean) {
-  const [current, set] = useState<Policy>();
+export function useGrants(
+  user: Identity,
+  state: Snapshot,
+  ready: boolean,
+  supported?: boolean,
+) {
+  const [loaded, set] = useState<Policy>();
   const [uncertain, warn] = useState(false);
   const [busy, wait] = useState(false);
   const [retry, reload] = useState(0);
   const [failed, fail] = useState(false);
   const { sid, bindingId, revision, controls } = state;
+  const current =
+    loaded?.sid === sid && loaded.bindingId === bindingId ? loaded : undefined;
   const url = "sessions/" + sid + "/read-grants";
+  const [denied, deny] = useState("");
+  const scope = JSON.stringify([sid, bindingId, revision, supported]);
+  // The caller supplies the live, binding-scoped offer. Older servers can
+  // answer the read-only probe directly when that field is absent.
   const enabled =
-    state.native?.provider === "pi" && !state.archived && !state.shared;
+    supported !== false || !!current?.workspace || !!current?.file;
+  const knownUnsupported =
+    supported === undefined && denied === scope && !current;
   useEffect(() => {
-    if (!enabled || busy) return;
+    if (!enabled || busy || denied === scope) return;
     const abort = new AbortController();
     async function read() {
       try {
@@ -91,8 +108,14 @@ export function useGrants(user: Identity, state: Snapshot, ready: boolean) {
           warn(false);
           fail(false);
         }
-      } catch {
+      } catch (error) {
         if (!abort.signal.aborted) {
+          if (
+            error instanceof Failure &&
+            [404, 422].includes(error.status) &&
+            !current
+          )
+            deny(scope);
           fail(true);
           set(undefined);
         }
@@ -109,7 +132,7 @@ export function useGrants(user: Identity, state: Snapshot, ready: boolean) {
       window.removeEventListener("focus", refresh);
       clearInterval(timer);
     };
-  }, [enabled, url, bindingId, revision, user, controls.approval, busy, retry]);
+  }, [enabled, scope, url, user, controls.approval, busy, retry, denied]);
   const live = ready && !busy && current && current.revision === revision;
   async function change(mode: Mode) {
     if (!current || !live) return;
@@ -144,13 +167,16 @@ export function useGrants(user: Identity, state: Snapshot, ready: boolean) {
     }
   }
   return {
-    current,
-    live,
+    current: enabled && current?.revision === revision ? current : undefined,
+    live: enabled && live,
     uncertain,
     change,
     busy,
     failed,
-    enabled,
-    retry: () => reload((n) => n + 1),
+    enabled: enabled && !knownUnsupported,
+    retry: () => {
+      deny("");
+      reload((n) => n + 1);
+    },
   };
 }

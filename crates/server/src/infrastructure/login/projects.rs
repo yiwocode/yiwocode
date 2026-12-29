@@ -393,7 +393,18 @@ impl ProjectStore for Store {
                         OR EXISTS(SELECT 1 FROM coding_opens o WHERE o.workspace_id=?1
                             AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.session_id=o.session_id))",
                     ).bind(&access.id).fetch_one(&mut *tx).await?;
+                    let root = if access.execute || access.owner {
+                        Some(
+                            sqlx::query_scalar("SELECT root FROM projects WHERE project_id=?")
+                                .bind(id.encode())
+                                .fetch_one(&mut *tx)
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
                     Output::Workspaces {
+                        root,
                         primary: access,
                         busy,
                         trees,

@@ -97,6 +97,18 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
       if (path === "projects") return list([project]);
       if (path.endsWith("/workspaces"))
         return list([{ id: project.workspaceId, execute: true }]);
+      if (path.endsWith("/git/status") && approvalId === "only-deny")
+        return route.fulfill({ status: 503 });
+      if (path.endsWith("/git/status"))
+        return route.fulfill({
+          json: {
+            branch: approvalId === "first-approval" ? "topic" : "main",
+            head: "f".repeat(40),
+            staged: [],
+            changes: [],
+            revision: 1,
+          },
+        });
       if (path.endsWith("/native")) {
         if (req.method() === "PUT") selected.push(body);
         return route.fulfill({
@@ -297,6 +309,7 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
       approvalId,
       options: ["allow", "deny"],
     });
+    await expect(page.locator(".decision")).toContainText("topic · ffffffffff");
     await button("Allow once").click();
     await expect(button("Allow once")).toHaveCount(0);
     expect(commands.at(-1)).toMatchObject({
@@ -315,6 +328,10 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
     });
     await expect(button("Deny")).toBeEnabled();
     await expect(page.locator(".decision")).toContainText("Run tests");
+    await expect(page.locator(".decision")).toContainText(
+      "Unable to verify branch and HEAD",
+    );
+    await expect(page.locator(".decision")).not.toContainText("topic ·");
     await expect(button("Allow once")).toHaveCount(0);
     await button("Deny").click();
     await expect

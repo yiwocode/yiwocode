@@ -1,3 +1,4 @@
+import { msg } from "./i18n";
 import type { Timeline } from "./replay";
 import type { Copy } from "./Access";
 export function result(event: Stream, t: Copy, agent: string) {
@@ -6,189 +7,102 @@ export function result(event: Stream, t: Copy, agent: string) {
     agent === "AGY" &&
     event.type === "turn.completed"
   )
-    return t(
-      "AGY denied an operation. Check host permissions and review changes before continuing.",
-      "AGY 已拒绝操作。继续前请检查主机权限并核对变更。",
-    );
+    return msg(t, "messages.agyDeniedAnOperationCheckHostPermissions");
   if (event.permissionDenied && (agent === "Pi" || agent === "RPi"))
-    return t("Command denied. Nothing ran.", "已拒绝，命令未执行。");
+    return msg(t, "messages.commandDeniedNothingRan");
   if (event.permissionDenied && agent === "Grok")
     return event.type === "turn.interrupted"
-      ? t(
-          "Grok stopped without approval. Review changes and host permissions, then start a new session.",
-          "Grok 未获得审批，已停止。请核对变更和主机权限，再新建会话。",
-        )
-      : t(
-          "Grok denied an operation. Check host permissions and review changes before continuing.",
-          "Grok 已拒绝操作。继续前请检查主机权限并核对变更。",
-        );
+      ? msg(t, "messages.grokStoppedWithoutApprovalReviewChangesAnd")
+      : msg(t, "messages.grokDeniedAnOperationCheckHostPermissions");
   if (event.permissionDenied && agent === "ACP") {
     if (event.type === "turn.completed")
-      return t(
-        "Completed · ACP permission request denied",
-        "已完成 · 已拒绝 ACP 权限请求",
-      );
+      return msg(t, "messages.completedACPPermissionRequestDenied");
     if (event.type === "turn.interrupted")
-      return t(
-        "Interrupted · ACP permission request denied",
-        "已中断 · 已拒绝 ACP 权限请求",
-      );
+      return msg(t, "messages.interruptedACPPermissionRequestDenied");
     if (event.type === "turn.failed")
-      return t(
-        "Failed · ACP permission request denied. Check the host.",
-        "失败 · 已拒绝 ACP 权限请求，请核对主机。",
-      );
+      return msg(t, "messages.failedACPPermissionRequestDeniedCheckThe");
   }
   switch (event.type) {
     case "dispatch.unknown":
       if (agent === "Grok" && event.rateLimited)
-        return t(
-          "Grok reported a usage limit. Check history and changes. Wait for access before new work.",
-          "Grok 已达到用量限制。请核对历史和变更，等待恢复后再开始新任务。",
-        );
+        return msg(t, "messages.grokReportedAUsageLimitCheckHistory");
       return;
     case "turn.cancelling":
       if (event.unsupportedQuestion && agent === "Pi")
-        return t(
-          "Pi extension question unavailable. No answer sent.",
-          "Pi 扩展问题不可用。未发送回答。",
-        );
+        return msg(t, "messages.piExtensionQuestionUnavailableNoAnswerSent");
       if (event.unsupportedQuestion && agent === "Claude Code")
-        return t(
-          "Claude Code asked an unsupported question. No answer sent. Ask for a simpler question.",
-          "Claude Code 的问题格式不受支持。未发送回答，请要求简化问题。",
-        );
+        return msg(t, "messages.claudeCodeAskedAnUnsupportedQuestionNo");
       if (event.unsupportedQuestion)
-        return t(
-          "Codex asked a question without a reply ID. No answer sent.",
-          "Codex 提问时未提供答复 ID，未发送答复。",
-        );
+        return msg(t, "messages.codexAskedAQuestionWithoutAReply");
       return;
     case "turn.interrupted":
       if (event.refusedRequest)
-        return t("Cancelled before dispatch.", "已在发送给智能体之前取消。");
+        return msg(t, "messages.cancelledBeforeDispatch");
       if (agent === "Grok")
-        return t(
-          "Grok interrupted. Review partial changes and start a new session for new work.",
-          "Grok 已中断。请核对已产生的变更，新任务请新建会话。",
-        );
+        return msg(t, "messages.grokInterruptedReviewPartialChangesAndStart");
       if (agent === "Pi")
-        return t(
-          "Turn interrupted. Check for partial changes.",
-          "轮次已中断。请检查已产生的变更。",
-        );
-      if (agent === "RPi") return t("Turn interrupted.", "轮次已中断。");
-      return t(
-        "Turn interrupted. Check for partial changes.",
-        "轮次已中断。请检查已产生的变更。",
-      );
+        return msg(t, "messages.turnInterruptedCheckForPartialChanges");
+      if (agent === "RPi") return msg(t, "messages.turnInterrupted");
+      return msg(t, "messages.turnInterruptedCheckForPartialChanges");
     case "turn.failed":
       if (agent === "Pi" && event.contextOverflow)
-        return t(
-          "Pi context full. Check changes. Shorten input or start a new session.",
-          "Pi 上下文已满。请核对变更，缩短输入或新建会话。",
-        );
+        return msg(t, "messages.piContextFullCheckChangesShortenInput");
       if (agent === "Pi" && event.rateLimited)
-        return t(
-          "Pi reached the provider rate limit. Review changes and wait before sending again.",
-          "Pi 已达到提供方的请求频率限制。请检查变更，稍后再发送。",
-        );
+        return msg(t, "messages.piReachedTheProviderRateLimitReview");
       if (agent === "ACP")
         return event.refusedRequest
-          ? t(
-              "Not sent. Check the ACP host. To reconnect, archive the session and verify its history in Manage session.",
-              "未发送。请检查 ACP 主机。要重新连接，请在管理会话中归档并核对历史。",
-            )
-          : t(
-              "ACP stopped without completing. Check the reply and host.",
-              "ACP 未完成任务，请核对回复和主机状态。",
-            );
+          ? msg(t, "messages.notSentCheckTheACPHostTo")
+          : msg(t, "messages.acpStoppedWithoutCompletingCheckTheReply");
       if (agent === "Grok")
         return event.refusedRequest
-          ? t(
-              "Not sent to Grok. Check login and history. If the source changed, fork again from the source.",
-              "未发送给 Grok。请检查登录和历史。原会话有变化时请从原会话重新建分支。",
-            )
-          : t(
-              "Grok stopped. Check the host and any partial reply.",
-              "Grok 已停止，请核对主机与部分回答。",
-            );
+          ? msg(t, "messages.notSentToGrokCheckLoginAnd")
+          : msg(t, "messages.grokStoppedCheckTheHostAndAny");
       if (agent === "AGY")
         return event.refusedRequest
-          ? t(
-              "Not sent to AGY. Check the original host account, model and conversation, then recheck /status.",
-              "未发送给 AGY。请核对原主机账号、模型和会话，再用 /status 复查。",
-            )
-          : t(
-              "AGY failed. Check the host and the partial reply.",
-              "AGY 执行失败，请核对主机与部分回答。",
-            );
+          ? msg(t, "messages.notSentToAGYCheckTheOriginal")
+          : msg(t, "messages.agyFailedCheckTheHostAndThe");
       if (agent === "Claude Code")
         return event.refusedRequest
-          ? t(
-              "Not sent to Claude Code. Check host access. After a server restart, create a new session.",
-              "未发送给 Claude Code。请核对主机访问权限。服务重启后请新建会话。",
-            )
-          : t(
-              "Turn failed. Check Claude Code on the host and inspect any changes.",
-              "轮次失败。请检查主机上的 Claude Code 和已产生的变更。",
-            );
+          ? msg(t, "messages.notSentToClaudeCodeCheckHost")
+          : msg(t, "messages.turnFailedCheckClaudeCodeOnThe");
       if (event.refusedRequest && agent === "Codex")
-        return t(
-          "Not sent to Codex. Check the host launch settings, then the model, files and readers before retrying.",
-          "未发送给 Codex。请检查主机上的 Codex 启动配置，再核对模型、文件和查看者后重试。",
-        );
+        return msg(t, "messages.notSentToCodexCheckTheHost");
       if (event.refusedRequest)
-        return t(
-          `Message not sent to ${agent}. Check the model and session history on the host before sending again.`,
-          `消息未发送给 ${agent}。请在主机上核对模型和会话历史后再发送。`,
-        );
+        return msg(t, "messages.Messagenotsenttoagent", { agent: agent });
       if (agent === "Pi")
-        return t(
-          "Turn failed. Check any command output, host login and model.",
-          "轮次失败。请检查命令输出、主机登录和模型。",
-        );
+        return msg(t, "messages.turnFailedCheckAnyCommandOutputHost");
       if (agent === "RPi")
-        return t(
-          `Turn failed. Check the ${agent} model and access on the host before continuing.`,
-          `轮次失败。请核对主机上的 ${agent} 模型和访问权限后再继续。`,
-        );
-      return t(
-        "Turn failed. Check Codex on the host and inspect any changes.",
-        "轮次失败。请检查主机上的 Codex 和已产生的变更。",
-      );
+        return msg(t, "messages.TurnfailedChecktheagent", { agent: agent });
+      return msg(t, "messages.turnFailedCheckCodexOnTheHost");
     case "turn.completed":
-      return t("Completed", "已完成");
+      return msg(t, "actions.completed");
     case "approval.expired":
-      return t("Approval expired", "审批已过期");
+      return msg(t, "messages.approvalExpired");
     case "input.expired":
-      return t("Question expired", "问题已过期");
+      return msg(t, "messages.questionExpired");
     case "input.invalidated":
     case "approval.invalidated":
-      return t("Request no longer active", "请求已失效");
+      return msg(t, "messages.requestNoLongerActive");
     case "approval.resolved":
     case "input.resolved":
       return (
         (event.type === "approval.resolved"
-          ? t("Decision received", "已收到决定")
-          : t("Reply received", "已收到答复")) +
+          ? msg(t, "messages.decisionReceived")
+          : msg(t, "messages.replyReceived")) +
         " · " +
         event.source.split(" · ")[0]!.split("/")[1]
       );
     case "queue.dispatched":
-      return t("Queued message dispatched", "已派发排队消息");
+      return msg(t, "messages.queuedMessageDispatched");
     case "queue.cancelled":
-      return t("Queued message withdrawn", "排队消息已撤回");
+      return msg(t, "messages.queuedMessageWithdrawn");
     case "queue.blocked":
-      return t(
-        "Queued message blocked. Check the session queue.",
-        "排队消息已阻止。请查看会话队列。",
-      );
+      return msg(t, "messages.queuedMessageBlockedCheckTheSessionQueue");
   }
 }
 type Stream = Timeline["activity"][number];
 type Message = Timeline["messages"][number];
-type Tool = {
+export type Tool = {
   start: Stream;
   output: string;
   finish?: Stream;
@@ -308,10 +222,12 @@ export function transcript(messages: Message[], activity: Stream[]) {
         agents.set(id, entry);
       }
     } else {
-      if (e.type === "turn.interrupted") {
+      if (
+        ["turn.interrupted", "turn.failed", "turn.completed"].includes(e.type)
+      ) {
         for (const [key, tool] of tools) {
           if (tool.start.turnId !== e.turnId) continue;
-          if (tool.start.detail === "Command") tool.interrupted = true;
+          tool.interrupted = true;
           tools.delete(key);
         }
       }

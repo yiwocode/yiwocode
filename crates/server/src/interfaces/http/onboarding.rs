@@ -36,6 +36,9 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> R
         }
         for pair in query.split('&') {
             match pair.split_once('=') {
+                Some(("provider", "codex")) if path == "projects/agents" && provider.is_none() => {
+                    provider = Some(Provider::Codex)
+                }
                 Some(("provider", "rpi")) if provider.is_none() => provider = Some(Provider::Rpi),
                 Some(("provider", "acp")) if provider.is_none() => provider = Some(Provider::Acp),
                 Some(("provider", "pi")) if provider.is_none() => provider = Some(Provider::Pi),
@@ -51,7 +54,12 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> R
             }
         }
     }
-    let op = if path == "projects/directories" && request.method() == Method::PUT {
+    let op = if path == "projects/agents" {
+        if request.method() != Method::GET || selected.is_some() {
+            return Err(InvalidArgument);
+        }
+        Request::Agent(provider.ok_or(InvalidArgument)?)
+    } else if path == "projects/directories" && request.method() == Method::PUT {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Browse {
@@ -95,6 +103,7 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> R
 
 pub(super) fn reply(catalog: Catalog) -> String {
     let Catalog {
+        provider,
         agy_agents,
         grok_host,
         workspace_tools,
@@ -119,6 +128,23 @@ pub(super) fn reply(catalog: Catalog) -> String {
         Status::Unsupported => "unsupported",
         Status::Unavailable => "unavailable",
     };
+    if grant.workspace.is_none() {
+        use crate::domain::native::Provider;
+        let (name, login) = match provider {
+            Provider::Codex => ("codex", Some("codex login")),
+            Provider::Claude => ("claude", Some("claude auth login")),
+            Provider::Rpi => ("rpi", Some("rpi auth login <provider>")),
+            Provider::Pi => ("pi", Some("pi auth login <provider>")),
+            Provider::Agy => ("agy", Some("agy login")),
+            Provider::Grok => ("grok", Some("grok login")),
+            Provider::Acp => ("acp", None),
+        };
+        return json!({
+            "host": directory.host, "provider": name, "status": status,
+            "modelCount": probe.models.len(), "login": login
+        })
+        .to_string();
+    }
     let models = probe
         .models
         .into_iter()
@@ -149,7 +175,8 @@ pub(super) fn reply(catalog: Catalog) -> String {
     let mut response = json!({
         "host": directory.host, "root": grant.root, "workspaceId": grant.workspace,
         "git": directory.git, "canManage": grant.manage, "version": probe.version,
-        "status": status, "models": models, "profiles": profiles
+        "status": status, "models": models, "profiles": profiles,
+        "composer": super::native::composer(provider)
     });
     match agy_agents {
         Some(items) if !items.is_empty() => response["agyAgents"] = json!(items),

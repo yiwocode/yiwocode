@@ -177,3 +177,37 @@ test("read-only mode disables direct branch and worktree creation", async ({
   await expect(button(page, "Create worktree").first()).toBeDisabled();
   expect(writes).toEqual([]);
 });
+
+test("a search beyond the first page selects the verified full line", async ({
+  page,
+}) => {
+  const file = process.env.YIWO_READING!;
+  const original = readFileSync(file);
+  try {
+    writeFileSync(
+      file,
+      "待处理 shipment item\n".repeat(1249) + "row 1250: confirmed shipment\n",
+    );
+    await access(page, "member", process.env.YIWO_UPLOADS!);
+    await page.locator(".thread .entry").first().click();
+    await button(page, "Workspace files").click();
+    const panel = page.locator("#right");
+    await panel.getByText("Search", { exact: true }).click();
+    await button(page, "Contents").click();
+    const query = page.getByPlaceholder("Search contents");
+    await query.fill("confirmed");
+    await query.press("Enter");
+    await item(page, "reading.txt").click();
+    const line = panel.locator(".loc.match");
+    await expect(line).toContainText("row 1250: confirmed shipment");
+    await expect(line.locator("mark")).toHaveText("confirmed");
+    await expect(line).toBeInViewport();
+    await line.click();
+    await expect(panel).toContainText("reading.txt:1250–1250");
+    await expect(panel.locator(".loc").first().locator(".ln")).toHaveText(
+      "1231",
+    );
+  } finally {
+    writeFileSync(file, original);
+  }
+});

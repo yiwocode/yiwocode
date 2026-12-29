@@ -1,3 +1,4 @@
+import { msg } from "./i18n";
 import type { Copy } from "./Access";
 
 // Pinned public spellings checked by the isolated startup.
@@ -210,51 +211,34 @@ export function builtins(
   t: Copy,
 ) {
   if (state === "disabled")
-    return [
-      t(
-        "Disabled · Ask the host operator to enable the offline SDK check",
-        "未开启 · 请联系主机管理员开启离线 SDK 检查",
-      ),
-    ];
+    return [msg(t, "claudebuiltins.disabledAskTheHostOperatorToEnable")];
   if (state !== "verified")
-    return [
-      t(
-        "Inventory unverified · Check SDK, CLI and Linux isolation on host, then retry",
-        "清单未核实 · 请核对主机 SDK、CLI 和 Linux 隔离环境后重试",
-      ),
-    ];
+    return [msg(t, "claudebuiltins.inventoryUnverifiedCheckSDKCLIAndLinux")];
   const groups = new Map([
-    ["aliases", t("Native alias", "原生别名")],
-    ["tools", t("Tool", "工具")],
-    ["commands", t("Command", "命令")],
-    ["caps", t("Handshake", "握手")],
-    ["cap", t("Startup", "启动")],
-    ["agents", t("Agent", "角色")],
-    ["styles", t("Style", "样式")],
-    ["models", t("Model alias", "模型别名")],
-    ["plugins", t("Plugin", "插件")],
-    ["terminal", t("Terminal command", "终端命令")],
-    ["skills", t("Skill", "技能")],
+    ["aliases", msg(t, "claudebuiltins.nativeAlias")],
+    ["tools", msg(t, "claudebuiltins.tool")],
+    ["commands", msg(t, "claudebuiltins.command")],
+    ["caps", msg(t, "claudebuiltins.handshake")],
+    ["cap", msg(t, "claudebuiltins.startup")],
+    ["agents", msg(t, "claudebuiltins.agent")],
+    ["styles", msg(t, "claudebuiltins.style")],
+    ["models", msg(t, "claudebuiltins.modelAlias")],
+    ["plugins", msg(t, "claudebuiltins.plugin")],
+    ["terminal", msg(t, "claudebuiltins.terminalCommand")],
+    ["skills", msg(t, "claudebuiltins.skill")],
   ]);
   return [
-    t("Claude · SDK · Isolated, no account", "Claude · SDK · 隔离环境，无账号"),
-    t(
-      "Checked /list-agents · Empty · No model call or tool use",
-      "已核对 /list-agents · 为空 · 未调用模型或工具",
-    ),
-    t(
-      "Listed here does not grant access in your session",
-      "此处列出不代表当前会话可用",
-    ),
-    t("Missing applies only to this offline check", "未列出仅指本次离线检查"),
-    t(
-      "Search by name · Use /status for session availability",
-      "按名称筛选 · 用 /status 查看会话可用性",
-    ),
+    msg(t, "claudebuiltins.claudeSDKIsolatedNoAccount"),
+    msg(t, "claudebuiltins.checkedListAgentsEmptyNoModelCall"),
+    msg(t, "claudebuiltins.listedHereDoesNotGrantAccessIn"),
+    msg(t, "claudebuiltins.missingAppliesOnlyToThisOfflineCheck"),
+    msg(t, "claudebuiltins.searchByNameUseStatusForSession"),
     ...snapshot.split("\n").map((line) => {
       const [key = "", flag, name] = line.split(" ");
       const status =
-        flag === "+" ? t("Listed", "已列出") : t("Missing", "未列出");
+        flag === "+"
+          ? msg(t, "agyhost.listed")
+          : msg(t, "claudebuiltins.missing");
       return [
         groups.get(key),
         status,

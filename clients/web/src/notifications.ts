@@ -1,3 +1,4 @@
+import { phase, type Entry } from "./navigation";
 import { current, id, record, request, text, type Identity } from "./api";
 import { check, rows, sequence, snapshot, type Snapshot } from "./sessions";
 
@@ -156,4 +157,13 @@ export async function destination(
   await current(user);
   signal.throwIfAborted();
   return live ? room : null;
+}
+
+export function pendingEntries(entries: Entry[], unread: Alert[]) {
+  return entries.filter(
+    (e) =>
+      phase(e.session.activity) === "requests" ||
+      ((e.unread || e.session.activity === "unknown") &&
+        !unread.some((item) => item.target?.sid === e.session.id)),
+  );
 }

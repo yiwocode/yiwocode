@@ -68,40 +68,23 @@ impl Room {
             token,
             state: self.snapshot(),
         };
-        if super::acp(access.state) {
+        let menu = &self.coding.capabilities;
+        let flags = self.menu_flags();
+        let (project, device) = menu.inputs().unwrap_or((
+            !flags.plain_native,
+            !flags.plain_native && !flags.project_only,
+        ));
+        if match key {
+            'h' => !menu.tuning(access.state) && self.position.context.turn_model.is_none(),
+            '@' => !project,
+            'f' => !device || flags.project_only,
+            _ => false,
+        } {
             self.notice = tr(
-                "ACP accepts plain text only. Nothing sent.",
-                "ACP 仅接收纯文本。未发送。",
+                "Unavailable in this session. Recheck /status. Nothing sent.",
+                "当前会话不支持此操作。请用 /status 重新检查。未发送。",
             )
             .into();
-            return Ok(());
-        }
-        if super::grok(access.state) {
-            self.notice = tr(
-                "Grok accepts plain text only. Choose Codex for files and commands.",
-                "Grok 仅接收纯文本。要发送文件或使用命令，请选择 Codex。",
-            )
-            .into();
-            return Ok(());
-        }
-        if super::agy(access.state) {
-            self.notice = tr(
-                "AGY accepts plain text only. Choose Codex for files and commands.",
-                "AGY 仅接收纯文本。要发送文件或使用命令，请选择 Codex。",
-            )
-            .into();
-            return Ok(());
-        }
-        if self.menu_flags().project_only
-            && !matches!(key, '@' | 'm')
-            && !(key == 'h'
-                && (super::claude(access.state)
-                    || (super::pi(access.state) || super::rpi(access.state)))
-                && (self.coding.capabilities.has("reasoning")
-                    || self.coding.capabilities.cycle().len() > 1
-                    || self.position.context.turn_model.is_some()))
-        {
-            self.notice = tr("Use @ to include project text.", "使用 @ 发送项目文本。").into();
             return Ok(());
         }
         let ctx = &self.position.context;
@@ -111,7 +94,7 @@ impl Room {
                 delete: false,
             },
             'h' => {
-                let mut models: Vec<_> = if super::pi(access.state) || super::rpi(access.state) {
+                let mut models: Vec<_> = if !menu.cycle().is_empty() {
                     self.coding
                         .capabilities
                         .cycle()
@@ -123,7 +106,7 @@ impl Room {
                     capabilities(&access, &ws, prompts)
                         .await?
                         .into_iter()
-                        .take(if super::codex(access.state) {
+                        .take(if menu.catalog_models(access.state) {
                             usize::MAX
                         } else {
                             1
@@ -134,12 +117,10 @@ impl Room {
                 if models.is_empty() {
                     return Err(Error::Status(422));
                 }
-                if super::claude(access.state)
-                    || (super::pi(access.state) || super::rpi(access.state))
-                {
+                if !menu.catalog_models(access.state) {
                     let current = access.state.binding.effort.as_ref().map(|s| s.as_str());
                     let levels = &mut models[0].1;
-                    if (super::pi(access.state) || super::rpi(access.state))
+                    if !menu.cycle().is_empty()
                         && let Some(at) = levels.iter().position(|v| Some(v.as_str()) == current)
                     {
                         levels.rotate_left(at);
@@ -243,9 +224,12 @@ impl Room {
                     *index = usize::from(*current != 0);
                 }
                 Key::Up | Key::Down
-                    if (super::pi(self.replay.snapshot())
-                        || super::codex(self.replay.snapshot())
-                        || super::rpi(self.replay.snapshot())) =>
+                    if models.len() > 1
+                        || !self.coding.capabilities.cycle().is_empty()
+                        || self
+                            .coding
+                            .capabilities
+                            .catalog_models(self.replay.snapshot()) =>
                 {
                     let first = usize::from(*current != 0);
                     let last = models[*current].1.len();
@@ -260,9 +244,10 @@ impl Room {
                 Key::Up => *index = index.saturating_sub(1),
                 Key::Down => *index = (*index + 1).min(models[*current].1.len()),
                 Key::Enter => {
-                    if (super::claude(self.replay.snapshot())
-                        || (super::pi(self.replay.snapshot())
-                            || super::rpi(self.replay.snapshot())))
+                    if !self
+                        .coding
+                        .capabilities
+                        .codex_syntax(self.replay.snapshot())
                         && matches!(self.draft.trim(), "/model" | "/effort")
                     {
                         self.draft.clear();
@@ -387,11 +372,20 @@ impl Room {
     ) -> Result<Option<Submission>, Error> {
         let state = self.replay.snapshot();
         let access = Access { state, wire, token };
+        let flags = self.menu_flags();
         let ctx = &mut self.position.context;
-        if super::plain_input(state)
-            || (super::rpi(state)
-                && ctx.items.iter().any(Item::device)
-                && !self.coding.capabilities.has("input.file"))
+        let menu = &self.coding.capabilities;
+        let (project, device) = menu.inputs().unwrap_or((
+            !flags.plain_native,
+            !flags.plain_native && !flags.project_only,
+        ));
+        if ctx.items.iter().any(|item| {
+            if item.device() {
+                !device || flags.project_only
+            } else {
+                !project
+            }
+        }) || (ctx.reasoning.is_some() && !menu.tuning(state))
         {
             return Err(Error::Status(422));
         }
@@ -421,16 +415,7 @@ impl Room {
         let ws = workspace(&access).await?;
         let models = capabilities(&access, &ws, prompts).await?;
         let model = if let Some(id) = &ctx.turn_model {
-            if !super::codex(state)
-                && (!(super::pi(state) || super::rpi(state))
-                    || !self
-                        .coding
-                        .capabilities
-                        .cycle()
-                        .iter()
-                        .skip(1)
-                        .any(|r| &r.id == id))
-            {
+            if !menu.catalog_models(state) && !menu.cycle().iter().skip(1).any(|r| &r.id == id) {
                 return Err(Error::Status(422));
             }
             models
@@ -440,6 +425,16 @@ impl Room {
         } else {
             &models[0]
         };
+        if !menu.cycle().is_empty()
+            && ctx.reasoning.as_ref().is_some_and(|level| {
+                !menu
+                    .cycle()
+                    .iter()
+                    .any(|choice| choice.id == model.id && choice.efforts.contains(level))
+            })
+        {
+            return Err(Error::Status(422));
+        }
         if ctx
             .reasoning
             .as_ref()

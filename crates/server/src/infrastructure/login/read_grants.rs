@@ -14,7 +14,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 
 async fn access(db: &mut SqliteConnection, id: &str, login: &[u8]) -> ProjectResult<Access> {
     let policy = settings::current(db).await?;
-    let row=sqlx::query("SELECT s.revision,b.binding_id,p.revision AS project,v.revision AS acl,
+    let row=sqlx::query("SELECT s.revision,b.binding_id,b.namespace,b.profile_id,p.revision AS project,v.revision AS acl,
         g.version,g.mode,o.path,
         g.acl_revision=v.revision AND g.binding_id=b.binding_id AND g.project_revision=p.revision AND g.policy_revision=?3
         AND NOT EXISTS(SELECT 1 FROM session_transitions t WHERE t.session_id=s.session_id
@@ -29,9 +29,14 @@ async fn access(db: &mut SqliteConnection, id: &str, login: &[u8]) -> ProjectRes
         LEFT JOIN read_grants g ON g.session_id=s.session_id AND g.login_id=?2
           AND g.version=(SELECT max(version) FROM read_grants WHERE session_id=?1 AND login_id=?2)
         LEFT JOIN optional_reads o ON o.request_id=g.prompt
-        WHERE s.session_id=?1 AND b.namespace='pi-native' AND b.profile_id='pi'
+        WHERE s.session_id=?1
           AND NOT EXISTS(SELECT 1 FROM archived_sessions t WHERE t.session_id=s.session_id)")
         .bind(id).bind(login).bind(policy.revision()).fetch_optional(db).await?.ok_or(Error::Forbidden)?;
+    let (provider, namespace) =
+        super::coding::binding(row.try_get("profile_id")?).ok_or(Error::Forbidden)?;
+    if namespace != row.try_get::<&str, _>("namespace")? || !provider.optional_reads() {
+        return Err(Error::Forbidden);
+    }
     let enabled = policy.optional_reads() && row.try_get::<bool, _>("private_scope")?;
     let valid = enabled && row.try_get::<Option<bool>, _>("valid")? == Some(true);
     let mode = row.try_get::<Option<&str>, _>("mode")?;

@@ -1,10 +1,16 @@
+import { reviewInputs } from "./drafts";
+import { msg } from "./i18n";
+import { region } from "./i18n";
+import { Usage } from "./DisplayPanel";
+import { retire } from "./drafts";
 import { hasEvidence } from "./replay";
 import { describeCommand } from "./commandCopy";
-import { offered, nativeAction } from "./MenuCommands";
+import { offered, nativeAction, RunDetails, Defaults } from "./MenuCommands";
 import { inspections } from "./claudeSession";
 import { downloadBranch } from "./branchExport";
 import type { Availability } from "./Capabilities";
-import { Answer, Question, printable } from "./Reading";
+import { Answer, Question, printable, copyText, ToolResult } from "./Reading";
+import { forkBeforeUser, syntax } from "./MenuCommands";
 import { useGrants } from "./useGrants";
 import { ReplyChanges } from "./LineReview";
 import { TransferStatus, Handoff, Thinking } from "./Actions";
@@ -15,6 +21,7 @@ import { treeStatus } from "./git";
 import {
   capabilities,
   addDevice,
+  deviceBytes,
   cleanup,
   lookup,
   limits,
@@ -30,9 +37,10 @@ import {
 } from "./turnInputs";
 import { resolveSlash } from "./slash";
 import { reviewPage } from "./workspace";
-import { Inspector, BranchMenu, useLoad } from "./Inspector";
+import { Inspector, BranchMenu, useLoad, RunReadings } from "./Inspector";
 import {
   useCallback,
+  useMemo,
   useEffect,
   useRef,
   useState,
@@ -40,10 +48,16 @@ import {
   type ReactNode,
 } from "react";
 import { useStudio, type Channel } from "./Studio";
-import { create, snapshot, type Snapshot, draftScope } from "./sessions";
+import {
+  workspaces,
+  create,
+  snapshot,
+  type Snapshot,
+  draftScope,
+} from "./sessions";
 import { useConversation, type Conversation } from "./useConversation";
 import { useReading } from "./useReading";
-import { useCapabilities, reason } from "./Capabilities";
+import { useCapabilities, availableModel, reason } from "./Capabilities";
 import {
   agentNames,
   createNative,
@@ -86,7 +100,7 @@ function Header({
       {!secondary && (narrow || !side) && (
         <Tool
           icon={narrow ? "menu" : "panel"}
-          label={t("Open sidebar", "展开侧栏")}
+          label={msg(t, "pane.openSidebar")}
           onClick={toggle}
         />
       )}
@@ -95,7 +109,7 @@ function Header({
           <>
             <button
               className="mute"
-              aria-label={t("Switch project", "切换项目")}
+              aria-label={msg(t, "pane.switchProject")}
               onClick={(e) => menu("projects", e.currentTarget)}
             >
               <span className="cut">{project?.name ?? location.host}</span>
@@ -117,9 +131,9 @@ function Header({
         >
           <span className="cut">
             <span className="tags cut">
-              {project?.name} · {location.host}
+              {room?.native?.root ?? project?.name} · {d.serverName}
             </span>
-            {room?.shared ? t("Shared · ", "已分享 · ") : ""}
+            {room?.shared ? msg(t, "pane.shared") : ""}
             {title}
           </span>
           {down}
@@ -130,12 +144,12 @@ function Header({
           <>
             <Tool
               icon="swap"
-              label={t("Swap panes", "与主窗口交换")}
+              label={msg(t, "pane.swapPanes")}
               onClick={d.swap}
             />
             <Tool
               icon="x"
-              label={t("Close parallel session", "关闭并排会话")}
+              label={msg(t, "pane.closeParallelSession")}
               onClick={() => d.pair(undefined)}
             />
           </>
@@ -143,37 +157,41 @@ function Header({
           <>
             <Tool
               icon="split"
-              label={t("Open alongside", "并排打开会话")}
+              label={msg(t, "pane.openAlongside")}
               c={peer ? "on" : ""}
               onClick={() => (peer ? d.pair(undefined) : menu("split"))}
             />
             {!room?.shared && (
               <Tool
                 icon="folder"
-                label={t("Workspace files", "工作区文件")}
+                label={msg(t, "pane.workspaceFiles")}
                 c={"folderAction " + (panel === "files" ? "on" : "")}
                 onClick={() => showPanel("files")}
               />
             )}
             <Tool
               icon="terminal"
-              label={t("Run output", "运行输出")}
+              label={msg(t, "pane.runOutput")}
               c={"wide " + (panel === "output" ? "on" : "")}
               onClick={() => showPanel("output")}
             />
             {!room?.shared && (
               <Tool
                 icon="diff"
-                label={t("View changes", "查看变更")}
+                label={msg(t, "linereview.viewChanges")}
                 c={panel === "diff" ? "on" : ""}
                 onClick={() => showPanel("diff")}
               />
             )}
             <Tool
               icon="edit"
-              label={t("New session", "新建会话")}
+              label={msg(t, "pane.newSession")}
               c="short"
-              onClick={() => d.start(project)}
+              onClick={(e) =>
+                !e.shiftKey && !d.phone && d.catalog.projects.length > 1
+                  ? menu("newProject")
+                  : d.start(project)
+              }
             />
           </>
         )}
@@ -181,15 +199,21 @@ function Header({
     </header>
   );
 }
-function Welcome({ project }: { project: Target | undefined }) {
-  const { t, menu } = useStudio();
+function Welcome({
+  project,
+  root,
+}: {
+  project: Target | undefined;
+  root?: string | undefined;
+}) {
+  const { t, menu, serverName } = useStudio();
   return (
     <div className="empty stack">
       {logo}
       <h2>
-        {t("What would you like to do in ", "今天想在 ") +
+        {msg(t, "pane.whatWouldYouLikeToDoIn") +
           (project?.name ?? location.host) +
-          t(" today?", " 做什么？")}
+          msg(t, "pane.today")}
       </h2>
       <button
         className="mute small"
@@ -197,7 +221,7 @@ function Welcome({ project }: { project: Target | undefined }) {
       >
         <Icon name="folder" />
         <span className="cut">
-          {location.hostname} · {project?.name}
+          {serverName} · {root ?? project?.name}
         </span>
         {down}
       </button>
@@ -209,9 +233,9 @@ function Prompts({ fill }: { fill: (text: string) => void }) {
   return (
     <div className="cluster paper" style={{ justifyContent: "center" }}>
       {[
-        t("Explore the project", "了解项目结构"),
-        t("Review current changes", "审阅当前变更"),
-        t("Plan implementation", "制定实现计划"),
+        msg(t, "pane.exploreTheProject"),
+        msg(t, "pane.reviewCurrentChanges"),
+        msg(t, "pane.planImplementation"),
       ].map((p, i) => (
         <button key={p} className="border mute" onClick={() => fill(p)}>
           <Icon name={(["folder", "diff", "list"] as const)[i]!} />
@@ -231,11 +255,25 @@ export function Pane({
   return "room" in channel ? (
     <Reader initial={channel} secondary={secondary} />
   ) : (
-    <NewSession project={channel.project} />
+    <NewSession project={channel.project} secondary={secondary} />
   );
 }
-function NewSession({ project }: { project: Target }) {
-  const { t, user, created } = useStudio();
+function NewSession({
+  project,
+  secondary,
+}: {
+  project: Target;
+  secondary: boolean;
+}) {
+  const { t, user, created, refresh, start, serverName, configure } =
+    useStudio();
+  const [retry, recheck] = useState(0);
+  const spaces = useLoad(
+    (signal) => workspaces(user, project.id, signal),
+    project.id + retry,
+  );
+  const here = spaces?.value?.find((w) => w.id === project.workspaceId);
+  const [opened, hold] = useState<Snapshot>();
   const { starts } = useStudio();
   const prior = starts.get(project.workspaceId);
   const look = useLook(),
@@ -262,19 +300,32 @@ function NewSession({ project }: { project: Target }) {
       });
     else starts.delete(project.workspaceId);
   }, [draft, files, choice, selectedMode, starts, project.workspaceId]);
+  const gitTarget = {
+    user,
+    project: project.id,
+    workspace: project.workspaceId,
+  };
+  const checkout = useLoad(
+    async (signal) =>
+      choice?.native.git ? treeStatus(gitTarget, signal) : null,
+    JSON.stringify([project.workspaceId, choice?.native.git, retry]),
+  );
+  const checking = !error && !choice && (!spaces || !!here?.execute);
   const canStart =
-    permission === "ask" ||
-    (permission === "plan" &&
-      (choice?.native.provider === "grok" ||
-        choice?.native.provider === "agy") &&
-      !files.length);
+    !!here?.execute &&
+    (!choice?.native.git || !!checkout?.value) &&
+    (permission === "ask" ||
+      (permission === "plan" &&
+        choice?.native.composer?.plan &&
+        !files.length));
   const provider =
     choice?.native.provider ??
-    providers.find((p) => p === preferred?.agent) ??
-    "codex";
+    providers.find((p) => p === (preferred?.agent ?? look.value.agents?.[0])) ??
+    providers[0]!;
   const controller = useRef<AbortController | null>(null);
   useEffect(() => {
     const ctl = new AbortController();
+    if (!here?.execute) return;
     discover(user, project, ctl.signal, provider)
       .then((native) => {
         const model =
@@ -284,12 +335,7 @@ function NewSession({ project }: { project: Target }) {
           preferred?.agent === provider &&
           !native.models.some((m) => m.id === preferred.id)
         ) {
-          fail(
-            t(
-              "Default model unavailable. Choose a model.",
-              "默认模型不可用，请选择模型。",
-            ),
-          );
+          fail(msg(t, "pane.defaultModelUnavailableChooseAModel"));
           return;
         }
         if (
@@ -305,15 +351,10 @@ function NewSession({ project }: { project: Target }) {
               p.effort === preferred.effort,
           );
           if (saved) choose((c) => c ?? { native, profile: saved });
-          else
-            fail(
-              t(
-                "Profile changed. Select a profile again.",
-                "配置已变化，请重新选择。",
-              ),
-            );
+          else fail(msg(t, "pane.profileChangedSelectAProfileAgain"));
           return;
         }
+        if (!model) fail(msg(t, "pane.noAvailableModelsCheckTheAgentOn"));
         if (model)
           choose(
             (c) =>
@@ -323,12 +364,18 @@ function NewSession({ project }: { project: Target }) {
               },
           );
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        if (!ctl.signal.aborted)
+          fail(
+            (error instanceof Failure && errorHint(error.code, t)) ||
+              msg(t, "pane.modelDiscoveryFailedCheckTheHostAnd"),
+          );
+      });
     return () => {
       ctl.abort();
       controller.current?.abort();
     };
-  }, [user, project]);
+  }, [user, project, here?.execute, retry]);
   async function send(next: boolean) {
     if (!choice || busy || !draft.trim() || !canStart) return;
     const ctl = (controller.current = new AbortController());
@@ -338,14 +385,37 @@ function NewSession({ project }: { project: Target }) {
       const title = Array.from(draft.trim().split(/\r?\n/)[0] ?? "")
         .slice(0, 96)
         .join("");
-      const room = await createNative(
-        user,
-        project,
-        choice.native,
-        choice.profile,
-        ctl.signal,
-        title,
+      const access = (await workspaces(user, project.id, ctl.signal)).find(
+        (w) => w.id === project.workspaceId,
       );
+      if (
+        !access?.execute ||
+        access.expectedOid !== here?.expectedOid ||
+        access.branch !== here?.branch
+      )
+        throw new Failure(403);
+      if (choice.native.git) {
+        const now = await treeStatus(gitTarget, ctl.signal);
+        if (
+          now.branch !== checkout?.value?.branch ||
+          now.head !== checkout.value.head
+        ) {
+          recheck((n) => n + 1);
+          wait(false);
+          fail(msg(t, "pane.branchChanged"));
+          return;
+        }
+      }
+      const room =
+        opened ??
+        (await createNative(
+          user,
+          project,
+          choice.native,
+          choice.profile,
+          ctl.signal,
+          title,
+        ));
       if (ctl.signal.aborted) return;
       const inputs: Pick[] = [];
       try {
@@ -363,13 +433,11 @@ function NewSession({ project }: { project: Target }) {
         limits(inputs);
       } catch {
         if (!ctl.signal.aborted) {
-          created(room, draft, false, [], permission, true);
-          toast(
-            t(
-              "Session created. Recheck the selected files before sending.",
-              "会话已创建。请检查所选文件后再发送。",
-            ),
-          );
+          hold(room);
+          wait(false);
+          void refresh();
+          fail(msg(t, "pane.sessionCreatedRemoveOrReselectStaleFiles"));
+          toast(msg(t, "pane.sessionCreatedRecheckTheSelectedFilesBefore"));
         }
         return;
       }
@@ -383,17 +451,15 @@ function NewSession({ project }: { project: Target }) {
           },
         });
         starts.delete(project.workspaceId);
-        created(room, draft, next, inputs, permission);
+        created(room, draft, next, inputs, permission, false, secondary);
       }
     } catch (e) {
       if (!ctl.signal.aborted) {
+        void refresh();
         fail(
           e instanceof Failure && e.status === 403
-            ? t("Check project execution access.", "请检查项目执行权限。")
-            : t(
-                "Could not confirm session creation. Check the sidebar and your model selection.",
-                "无法确认会话是否已创建。请检查侧栏和模型选择。",
-              ),
+            ? msg(t, "pane.checkProjectExecutionAccess")
+            : msg(t, "pane.couldNotConfirmSessionCreationCheckThe"),
         );
         wait(false);
       }
@@ -403,22 +469,88 @@ function NewSession({ project }: { project: Target }) {
     <div className="pane stack">
       <Header
         project={project}
-        title={t("New session", "新建会话")}
-        secondary={false}
+        title={msg(t, "pane.newSession")}
+        secondary={secondary}
       />
+      {busy && (
+        <div className="banner" role="status">
+          {msg(t, "pane.creatingPrivateSession")}
+        </div>
+      )}
       <div className="stack grow blank" inert={busy} aria-busy={busy}>
         <div className="log scroll grow" tabIndex={0}>
-          <Welcome project={project} />
+          <Welcome project={project} root={choice?.native.root ?? here?.root} />
+        </div>
+        <div className="targetInfo row small">
+          <span className="cut">
+            {[
+              choice?.native.host ?? serverName,
+              choice?.native.root ?? here?.root ?? project.name,
+              checkout?.value?.branch ?? here?.branch,
+              checkout?.value?.head?.slice(0, 10),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+          {spaces?.value?.length && spaces.value.length > 1 ? (
+            <select
+              aria-label={msg(t, "inspector.worktree")}
+              value={project.workspaceId}
+              onChange={(e) => {
+                const w = spaces.value!.find((w) => w.id === e.target.value);
+                if (w)
+                  start(
+                    { ...project, workspaceId: w.id, managed: !!w.branch },
+                    secondary,
+                  );
+              }}
+            >
+              {spaces.value.map((w) => (
+                <option key={w.id} disabled={!w.execute} value={w.id}>
+                  {w.branch ?? msg(t, "inspector.projectDirectory")}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          {checking && (
+            <span role="status">
+              <i className="spin" />
+              {msg(t, "agents.checkTarget", { agent: agentNames[provider] })}
+            </span>
+          )}
+          {here &&
+            !here.execute &&
+            msg(t, "pane.readOnlyExecutionPermissionRequired")}
+          {error && (
+            <button className="accent" onClick={() => configure("agents")}>
+              {msg(t, "agents.setup")}
+            </button>
+          )}
+          {checkout?.error !== undefined && (
+            <span role="alert">{msg(t, "pane.checkoutUnknown")}</span>
+          )}
+          {(error || checkout?.error !== undefined || (spaces && !here)) && (
+            <button
+              onClick={() => {
+                fail("");
+                recheck((n) => n + 1);
+              }}
+            >
+              {msg(t, "pane.retry")}
+            </button>
+          )}
         </div>
         <Composer
           files={files}
           attach={attach}
           project={project}
+          transport={choice?.native.composer}
           selectedProfile={choice?.profile}
           provider={provider}
           model={choice?.profile.model ?? ""}
           effort={choice?.profile.effort ?? ""}
           select={(c) => {
+            if (opened) return toast(msg(t, "pane.useTheCreatedSessionSModel"));
             choose(c);
             fail("");
           }}
@@ -428,6 +560,7 @@ function NewSession({ project }: { project: Target }) {
           send={send}
           permission={permission}
           changePermission={changePermission}
+          checking={checking}
           disabled={busy || !choice || !canStart}
           blank
         >
@@ -476,13 +609,20 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
   );
   const { state, edit, composer, notice, saved, draft, connected, submitted } =
     c;
-  const grants = useGrants(user, state, c.ready);
   const { log, unread, latest } = useReading(state, saved, composer);
   const report = useCapabilities(
     user,
     state,
     connected,
     notice?.refused && notice.code === "NOT_FOUND" ? notice.command : undefined,
+  );
+  const grants = useGrants(
+    user,
+    state,
+    c.ready,
+    state.native && !state.archived && !state.shared
+      ? report.report?.composer?.optionalReads
+      : false,
   );
   const entry = d.entries.find((e) => e.session.id === room.sid),
     project: Target | undefined =
@@ -493,6 +633,43 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
             managed: true,
           }
         : entry?.project;
+  const checkout = useLoad(
+    async (signal) =>
+      project && !state.shared && !state.archived
+        ? treeStatus(
+            { user, project: project.id, workspace: project.workspaceId },
+            signal,
+          )
+        : null,
+    JSON.stringify([
+      project?.id,
+      project?.workspaceId,
+      state.bindingId,
+      state.shared,
+      state.archived,
+      state.controls.approval,
+      state.active?.turnId,
+      connected,
+    ]),
+  );
+  useEffect(() => {
+    if (!project || state.shared || state.archived) return;
+    const workspace = project.workspaceId;
+    const branch = checkout?.value?.branch;
+    d.named((old) => {
+      if (old.get(workspace) === (branch ?? undefined)) return old;
+      const next = new Map(old);
+      if (branch) next.set(workspace, branch);
+      else next.delete(workspace);
+      return next;
+    });
+  }, [project?.workspaceId, checkout, state.shared, state.archived, d.named]);
+  // Search labels may come from another session. Only this request's read
+  // can identify the checkout on a decision card.
+  const approvalCheckout =
+    [checkout?.value?.branch, checkout?.value?.head?.slice(0, 10)]
+      .filter(Boolean)
+      .join(" · ") || msg(t, "pane.checkoutUnknown");
   const inputs = saved.data.composition.inputs;
   const files = inputs?.items ?? [];
   function attach(items: Selection[]) {
@@ -509,8 +686,8 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     });
   }
   const target = state.native,
-    provider = target?.provider ?? "codex";
-  const name = target ? agentNames[provider] : state.profile;
+    provider = target?.provider;
+  const name = provider ? agentNames[provider] : state.profile;
   const chosen = inputs?.effort ? inputs : saved.data.modelChoice;
   const model = chosen?.modelForTurn ?? target?.model ?? "",
     effort = chosen?.effort ?? target?.effort ?? "";
@@ -522,7 +699,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     position?: number;
   }>();
   const points = report.report?.tree?.nodes.filter((n) =>
-    provider === "rpi" ? n.canFork : n.kind === "assistant",
+    forkBeforeUser(report) ? n.canFork : n.kind === "assistant",
   );
   const start = useRef(initial.send);
   useEffect(() => {
@@ -550,7 +727,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
       start.current &&
       draft === start.current &&
       ((c.permission !== "plan" &&
-        provider !== "grok" &&
+        !report.report?.features.has("turn.start") &&
         !draft.trimStart().startsWith("/")) ||
         !report.loading) &&
       c.ready &&
@@ -576,7 +753,9 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         state.active.state !== "unknown" &&
         state.controls.queue.length < 64));
   const blocked =
-    (provider === "grok" && !state.active && !report.has("turn.start")) ||
+    (!state.active &&
+      report.report?.features.has("turn.start") &&
+      !report.has("turn.start")) ||
     report.missing ||
     report.denied ||
     (report.report && report.report.status !== "ready");
@@ -586,20 +765,10 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     report.report?.status === "unsupported";
   function select(choice: ModelChoice) {
     if (c.permission !== "ask" && choice.native.provider !== provider)
-      return toast(
-        t(
-          "Switch to Ask when needed before handing off.",
-          "交接前请切回需要时询问。",
-        ),
-      );
+      return toast(msg(t, "pane.switchToAskWhenNeededBeforeHanding"));
     if (choice.native.provider !== provider) {
       if (state.handoff || !c.ready || state.active) {
-        toast(
-          t(
-            "Finish the current operation before switching agents.",
-            "请先完成当前操作，再切换 Agent。",
-          ),
-        );
+        toast(msg(t, "pane.finishTheCurrentOperationBeforeSwitchingAgents"));
         return;
       }
       transfer(choice);
@@ -608,20 +777,14 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     const modelForTurn =
       choice.profile.model === target?.model ? undefined : choice.profile.model;
     if (
-      modelForTurn &&
-      provider !== "codex" &&
-      (!report.report?.turnCycle?.some(
-        (m) =>
-          m.id === modelForTurn && m.efforts.includes(choice.profile.effort),
-      ) ||
-        modelForTurn.split("/")[0] !== target?.model.split("/")[0])
+      !availableModel(
+        report.report,
+        target?.model ?? "",
+        choice.profile.model,
+        choice.profile.effort,
+      )
     ) {
-      toast(
-        t(
-          "Model not available for this session. Start a separate session.",
-          "当前会话不可切换到该模型，请另开会话。",
-        ),
-      );
+      toast(msg(t, "pane.modelNotAvailableForThisSessionStart"));
       return;
     }
     saved.save({
@@ -651,12 +814,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         chosen ||
         draft.trimStart().startsWith("/")
       ) {
-        toast(
-          t(
-            "Choose a supported agent and send plain text without other options.",
-            "规划模式需要受支持的 Agent 和不带其他选项的普通文本。",
-          ),
-        );
+        toast(msg(t, "pane.chooseASupportedAgentAndSendPlain"));
         return;
       }
       const sent = await c.submit({
@@ -671,24 +829,14 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
       resolveSlash(draft, []).kind === "literal" &&
       !report.report?.literal
     ) {
-      toast(
-        t(
-          "Literal slash input is unavailable here. Nothing sent.",
-          "此处不支持斜杠原文输入。未发送。",
-        ),
-      );
+      toast(msg(t, "pane.literalSlashInputIsUnavailableHereNothing"));
       return;
     }
     if (pendingDelivery) {
       if (!available(state, pendingDelivery)) return;
       if (pendingDelivery.type !== "queue.add") {
         if (inputs || chosen) {
-          toast(
-            t(
-              "Remove turn overrides and attachments first.",
-              "请先移除本轮设置和附件。",
-            ),
-          );
+          toast(msg(t, "pane.removeTurnOverridesAndAttachmentsFirst"));
           return;
         }
         await c.submit({
@@ -720,44 +868,26 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     // Keep the original envelope through validation, upload and dispatch.
     const command = resolveSlash(draft, []);
     if (command.kind === "literal" && !report.report?.literal) {
-      toast(
-        t(
-          "Literal slash input is unavailable here. Nothing sent.",
-          "此处不支持斜杠原文输入。未发送。",
-        ),
-      );
+      toast(msg(t, "pane.literalSlashInputIsUnavailableHereNothing"));
       return;
     }
     if (command.kind !== "literal" && command.kind !== "text") {
       const action =
         !state.active && !files.length && nativeAction(provider, draft, report);
       if (action) await c.submit(action);
-      else
-        toast(
-          t(
-            "Command unavailable. Check /status or edit the draft. Nothing sent.",
-            "此处无法执行该命令，请核对 /status 或修改草稿。未发送。",
-          ),
-        );
+      else toast(msg(t, "pane.commandUnavailableCheckStatusOrEditThe"));
       return;
     }
     if (
-      (provider === "grok" || provider === "acp") &&
+      report.report?.composer?.bang === false &&
       draft.trimStart().startsWith("!")
     ) {
-      toast(
-        t("Shell syntax is unavailable here.", "当前会话不支持 shell 指令。"),
-      );
+      toast(msg(t, "pane.shellSyntaxIsUnavailableHere"));
       return;
     }
     if (state.active) {
       if (files.length || chosen) {
-        toast(
-          t(
-            "Remove turn overrides and files before queuing.",
-            "排队前请移除本轮设置和附件。",
-          ),
-        );
+        toast(msg(t, "pane.removeTurnOverridesAndFilesBeforeQueuing"));
         return;
       }
       const delivery = {
@@ -779,12 +909,20 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         items: files,
       })
     ) {
-      toast(
-        t(
-          "Message too large. Shorten it and try again.",
-          "消息过长，请缩短后重试。",
-        ),
-      );
+      toast(msg(t, "pane.messageTooLargeShortenItAndTry"));
+      return;
+    }
+    if (
+      chosen?.effort &&
+      (!target ||
+        !availableModel(
+          report.report,
+          target.model,
+          chosen.modelForTurn ?? target.model,
+          chosen.effort,
+        ))
+    ) {
+      toast(msg(t, "pane.modelNotAvailableForThisSessionStart"));
       return;
     }
     if (files.length || chosen?.effort) {
@@ -812,7 +950,11 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         if (
           !controller.signal.aborted &&
           saved.data.composition.draft === draft &&
-          (await c.submit(action)) &&
+          (await c.submit(action, undefined, {
+            ...emptyInputs,
+            ...chosen,
+            items: saved.data.composition.inputs?.items ?? files,
+          })) &&
           next &&
           !secondary
         )
@@ -820,14 +962,8 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
       } catch (e) {
         toast(
           e instanceof Failure && e.status === 409
-            ? t(
-                "File or access changed. Select the file again.",
-                "文件或权限有变化，请重新选择。",
-              )
-            : t(
-                "Check the attachment, model and upload receipt.",
-                "请检查附件、模型和上传回执。",
-              ),
+            ? msg(t, "pane.fileOrAccessChangedSelectTheFile")
+            : msg(t, "pane.checkTheAttachmentModelAndUploadReceipt"),
         );
       } finally {
         prepare(false);
@@ -891,12 +1027,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     } catch {
       if (!ctl.signal.aborted) {
         void d.refresh();
-        toast(
-          t(
-            "Session creation not confirmed. Check the session list.",
-            "未确认会话创建结果，请核对会话列表。",
-          ),
-        );
+        toast(msg(t, "pane.sessionCreationNotConfirmedCheckTheSession"));
       }
     } finally {
       parallel.current = null;
@@ -917,7 +1048,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
           revision: state.profileRevision,
           model: target.model,
         },
-        { title: t("Side question", "旁路提问"), effort: target.effort },
+        { title: msg(t, "pane.sideQuestion"), effort: target.effort },
         ctl.signal,
         project.managed ? project.id : undefined,
       );
@@ -928,7 +1059,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         next.archived ||
         next.profile !== state.profile ||
         next.profileRevision !== state.profileRevision ||
-        next.native?.provider !== provider ||
+        next.native?.provider !== target.provider ||
         next.native.model !== target.model ||
         next.native.host !== target.host ||
         next.native.root !== target.root
@@ -952,54 +1083,344 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     } catch {
       if (!ctl.signal.aborted) {
         void d.refresh();
-        toast(
-          t(
-            "Could not verify the new session. Check the session list.",
-            "无法核实新会话，请检查会话列表。",
-          ),
-        );
+        toast(msg(t, "pane.couldNotVerifyTheNewSessionCheck"));
       }
     } finally {
       parallel.current = null;
       setCreating(false);
     }
   }
-  const rows = transcript(state.messages, state.activity);
-  const timing = new Map<string, { start: number; end?: number }>();
-  for (const e of state.native ? state.activity : state.events) {
-    if (!e.turnId) continue;
-    const time = Date.parse(e.timestamp);
-    if (!Number.isFinite(time)) continue;
-    if (!timing.has(e.turnId)) timing.set(e.turnId, { start: time });
-    if (
-      e.type === "turn.completed" &&
-      !("permissionDenied" in e && e.permissionDenied)
-    )
-      timing.get(e.turnId)!.end = time;
+  const [details, detail] = useState(false);
+  function context() {
+    if (d.peer) detail(true);
+    else d.showPanel("context");
   }
-  function duration(id?: string) {
-    const m = id ? timing.get(id) : undefined;
-    if (!m?.end) return null;
-    const seconds = Math.max(0, Math.round((m.end - m.start) / 1000));
-    return (
-      <small>
-        {t("Took " + seconds + " seconds", "用时 " + seconds + " 秒")}
-      </small>
-    );
-  }
+  const rows = useMemo(
+    () => transcript(state.messages, state.activity),
+    [state.messages, state.activity],
+  );
+  const signal = c.display?.thinking;
+  const at = signal
+    ? rows.findIndex(
+        (row) =>
+          "message" in row &&
+          row.message.turnId === signal.turnId &&
+          row.message.role !== "user",
+      )
+    : -1;
+  const thought = signal && (
+    <Thinking key={"thinking-" + signal.turnId} c={c} />
+  );
+  const sending =
+    submitted &&
+    !submitted.compact &&
+    !submitted.delivery &&
+    !state.messages.some(
+      (m) => m.role === "user" && m.turnId === submitted.turnId,
+    ) &&
+    (!state.active || submitted.turnId === state.active.turnId);
+
+  // Editing a long draft must not rebuild every historical message on each keystroke.
+  const hasDraft = !!draft;
+  const timeline = useMemo(() => {
+    const timing = new Map<string, { start: number; end?: number }>();
+    for (const e of state.native ? state.activity : state.events) {
+      if (!e.turnId) continue;
+      const time = Date.parse(e.timestamp);
+      if (!Number.isFinite(time)) continue;
+      if (!timing.has(e.turnId)) timing.set(e.turnId, { start: time });
+      if (
+        e.type === "turn.completed" &&
+        !("permissionDenied" in e && e.permissionDenied)
+      )
+        timing.get(e.turnId)!.end = time;
+    }
+    function duration(id?: string) {
+      const m = id ? timing.get(id) : undefined;
+      if (!m?.end) return null;
+      const seconds = Math.max(0, Math.round((m.end - m.start) / 1000));
+      return (
+        <small>{msg(t, "pane.tookSecondsSeconds", { seconds: seconds })}</small>
+      );
+    }
+    const rendered = rows.map((row, i) => {
+      const k = row.seq + "-" + i;
+      if ("message" in row) {
+        const m = row.message;
+        const [, profile, origin, binding] = m.source?.split(" · ") ?? [];
+        const same = !!binding && binding === state.bindingId;
+        const author =
+          providers.find((p) => p === origin) ??
+          (same ? target?.provider : undefined);
+        const receipt = saved.receipts.get(m.turnId);
+        return m.role === "user" ? (
+          <div key={k} data-item={m.itemId} data-seq={row.seq} className="user">
+            <span className="requestText">{printable(m.text)}</span>
+            {m.source && (
+              <details className="small">
+                <summary>{msg(t, "pane.messageSource")}</summary>
+                <bdi>{printable(m.source)}</bdi>
+              </details>
+            )}
+            {receipt && (
+              <details>
+                <summary>
+                  {msg(t, "pane.attachmentReceipt")} · {receipt.files.length}
+                </summary>
+                {receipt.files.map((f, i) => (
+                  <div key={i}>
+                    {f.project ? msg(t, "pane.project") : msg(t, "pane.device")}{" "}
+                    · {printable(f.name)}
+                    <p>SHA-256 · {f.digest}</p>
+                    {f.version && (
+                      <p>
+                        {msg(t, "pane.version")} · {f.version}
+                      </p>
+                    )}
+                  </div>
+                ))}
+                {state.messages.some(
+                  (reply) => reply.turnId === m.turnId && reply.role !== "user",
+                )
+                  ? msg(t, "pane.agentRepliedToThisTurn")
+                  : msg(t, "pane.recordedByServerAgentReceiptUnconfirmed")}
+              </details>
+            )}
+          </div>
+        ) : (
+          <article
+            key={k}
+            data-item={m.itemId}
+            data-seq={row.seq}
+            className="answer"
+          >
+            <div className="row agent">
+              {author && <Glyph provider={author} />}
+              <b>
+                {author
+                  ? agentNames[author]
+                  : (origin ?? profile ?? msg(t, "pane.assistant"))}
+              </b>
+              <small>
+                {m.turnModel ?? (same ? target?.model : profile)} &nbsp;·&nbsp;{" "}
+                {row.timestamp &&
+                  new Date(row.timestamp).toLocaleTimeString(region(t), {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+              </small>
+            </div>
+            {m.source && (
+              <details className="small mute">
+                <summary>{msg(t, "pane.messageSource")}</summary>
+                {printable(m.source)}
+              </details>
+            )}
+            <Answer value={m.text} />
+            {!state.shared && (
+              <ReplyChanges
+                locate={(turn, path) => {
+                  saved.review.patch = { turn, path };
+                  d.inspect("diff");
+                }}
+                reopen={() => d.inspect("diff")}
+                activity={state.activity}
+                latest={m.turnId}
+                href={"#session/" + state.sid + "/review/turn/"}
+                t={t}
+              />
+            )}
+            <div className="row responseActions">
+              <Tool
+                icon="copy"
+                label={msg(t, "pane.copyReply")}
+                onClick={() => copyText(m.text, t)}
+              />
+              {!c.readOnly && (
+                <>
+                  <Tool
+                    icon="quote"
+                    label={msg(t, "pane.quoteInMessage")}
+                    onClick={() => {
+                      edit(
+                        saved.data.composition.draft +
+                          m.text
+                            .split("\n")
+                            .map((s) => "> " + s)
+                            .join("\n") +
+                          "\n",
+                      );
+                      composer.current?.focus();
+                    }}
+                  />
+                  <Tool
+                    icon="retry"
+                    label={msg(t, "pane.reviewOriginalRequestInDraft")}
+                    disabled={
+                      hasDraft || !!files.length || !!submitted || preparing
+                    }
+                    onClick={() => {
+                      const prior = state.messages.find(
+                        (x) => x.role === "user" && x.turnId === m.turnId,
+                      );
+                      if (
+                        !prior ||
+                        (prior.source?.split(" · ")[3] &&
+                          prior.source.split(" · ")[3] !== state.bindingId) ||
+                        (binding && !same)
+                      )
+                        return toast(msg(t, "pane.originalRequestUnavailable"));
+                      const record = saved.data.records?.find(
+                        (r) => r.turnId === m.turnId,
+                      );
+                      const annotations =
+                        /^(?:\n\[Context: \d+\])?(?:\n\[Model: [^\n]+\])?(?:\n\[Reasoning: [^\n]+\])?$/;
+                      const verified =
+                        record &&
+                        prior.text.length >= record.length &&
+                        annotations.test(prior.text.slice(record.length));
+                      if (
+                        !verified &&
+                        /\n\[(?:Context|Model|Reasoning): [^\n]+\]$/.test(
+                          prior.text,
+                        )
+                      )
+                        return toast(msg(t, "pane.missingOriginal"));
+                      // Restore a single turn, including its lack of overrides.
+                      // Never inherit a later model or live delivery selection.
+                      if (!verified || !record.inputs.effort)
+                        saved.save({ modelChoice: undefined });
+                      c.compose({
+                        draft: verified
+                          ? prior.text.slice(0, record.length)
+                          : prior.text,
+                        inputs: verified
+                          ? reviewInputs(record.inputs)
+                          : undefined,
+                        delivery: undefined,
+                      });
+                      composer.current?.focus();
+                      toast(
+                        msg(t, "pane.checkTheTargetAttachmentsAndTurnSettings"),
+                      );
+                    }}
+                  />
+                  <Tool
+                    icon="split"
+                    label={msg(t, "pane.continueAlongside")}
+                    disabled={!c.ready || !target || !project || creating}
+                    onClick={() => void alongside(m.text)}
+                  />
+                </>
+              )}
+              {duration(m.turnId)}
+            </div>
+          </article>
+        );
+      }
+      if ("tool" in row)
+        return look.value.trace === false ? null : (
+          <div className="trace" data-seq={row.seq} key={k}>
+            <ToolResult
+              run={row.tool}
+              expanded={saved.data.expanded?.includes(row.seq) ?? false}
+              change={(open) => {
+                const rest = (saved.data.expanded ?? []).filter(
+                  (n) => n !== row.seq,
+                );
+                saved.save({
+                  expanded: open ? [...rest.slice(-63), row.seq] : rest,
+                });
+              }}
+            />
+          </div>
+        );
+      const event = "event" in row ? row.event : row.agent;
+      if (event.usage?.length)
+        return (
+          <details key={k} data-seq={row.seq}>
+            <summary>{msg(t, "pane.turnUsage")}</summary>
+            <Usage items={event.usage} t={t} />
+          </details>
+        );
+      if (
+        event.type === "turn.completed" &&
+        !event.permissionDenied &&
+        event.turnId &&
+        timing.get(event.turnId)?.end &&
+        state.messages.some(
+          (m) => m.turnId === event.turnId && m.role !== "user",
+        )
+      )
+        return null;
+      const historical = event.source?.split(" · ")[2];
+      const agent = providers.find((key) => key === historical);
+      const label =
+        "agent" in row
+          ? [
+              event.type === "agent.spawned"
+                ? msg(t, "pane.subagentStarted")
+                : event.detail.endsWith(" failed")
+                  ? msg(t, "pane.subagentFailed")
+                  : msg(t, "pane.subagentFinished"),
+              event.agentId,
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : result(
+              event,
+              t,
+              agent ? agentNames[agent] : msg(t, "pane.assistant"),
+            );
+      return label ? (
+        <div className="small mute banner" key={k} data-seq={row.seq}>
+          {label}
+        </div>
+      ) : null;
+    });
+    // Keep the same keyed child as the first assistant message arrives.
+    if (thought) rendered.splice(at < 0 ? rendered.length : at, 0, thought);
+    return rendered;
+  }, [
+    rows,
+    state,
+    signal,
+    look.value.thinking,
+    look.value.trace,
+    t,
+    saved,
+    c.readOnly,
+    c.ready,
+    c.notice,
+    hasDraft,
+    files.length,
+    submitted,
+    preparing,
+    creating,
+    secondary,
+    project?.workspaceId,
+    d.peer,
+  ]);
   return (
     <div
       className="pane stack"
       data-pane={state.sid}
       data-through={state.through}
     >
+      {details && (
+        <Popup
+          title={msg(t, "inspector.runDetails")}
+          close={() => detail(false)}
+        >
+          <div className="scroll" data-run={state.sid}>
+            <RunReadings c={c} literal={!!report.report?.literal} />
+            <RunDetails live={report} c={c} />
+          </div>
+        </Popup>
+      )}
       {fork && (
         <Popup
-          title={
-            t("Create a separate session", "新建独立会话") +
-            " · /" +
-            fork.action
-          }
+          title={msg(t, "pane.createASeparateSession") + " · /" + fork.action}
           busy={creating}
           close={() => reviewFork(undefined)}
         >
@@ -1008,19 +1429,13 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
           </p>
           <p>
             {fork.action === "clear"
-              ? t(
-                  "Start a fresh conversation and keep the original.",
-                  "从空白会话开始，原会话保留。",
-                )
-              : t(
-                  "Copy the selected history. The new session will use the same workspace.",
-                  "复制所选历史，新会话仍使用同一工作区。",
-                )}
+              ? msg(t, "pane.startAFreshConversationAndKeepThe")
+              : msg(t, "pane.copyTheSelectedHistoryTheNewSession")}
           </p>
           {fork.position && (
             <select
               className="field"
-              aria-label={t("Branch point", "分支位置")}
+              aria-label={msg(t, "pane.branchPoint")}
               value={fork.position}
               onChange={(e) =>
                 reviewFork({ ...fork, position: Number(e.target.value) })
@@ -1028,9 +1443,9 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
             >
               {points?.map((n) => (
                 <option key={n.position} value={n.position}>
-                  {provider === "rpi"
-                    ? t("Before", "之前")
-                    : t("Through", "截至")}{" "}
+                  {forkBeforeUser(report)
+                    ? msg(t, "pane.before")
+                    : msg(t, "pane.through")}{" "}
                   #{n.position}
                 </option>
               ))}
@@ -1038,7 +1453,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
           )}
           <div className="actions">
             <button disabled={creating} onClick={() => reviewFork(undefined)}>
-              {t("Cancel", "取消")}
+              {msg(t, "actions.cancel")}
             </button>
             <button
               className="primary"
@@ -1051,7 +1466,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
               }
               onClick={branchSession}
             >
-              {t("Create session", "创建会话")}
+              {msg(t, "pane.createSession")}
             </button>
           </div>
         </Popup>
@@ -1059,15 +1474,12 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
       {to && <Handoff c={c} to={to} close={() => transfer(undefined)} />}
       {confirm && (
         <Popup
-          title={t("Check attachment readers", "核对附件可见范围")}
+          title={msg(t, "pane.checkAttachmentReaders")}
           close={() => ask(undefined)}
         >
           <p>{confirm.audience.members.join(" · ")}</p>
           <p className="banner">
-            {t(
-              "Once uploaded, files may remain visible to these readers even if sending fails. If sending fails, check the receipt and remove the unused upload from the draft.",
-              "上传后，即使消息发送失败，上述成员也可能看到文件。发送失败时，请核对回执，并在草稿中移除未使用的上传文件。",
-            )}
+            {msg(t, "pane.onceUploadedFilesMayRemainVisibleTo")}
           </p>
           <div className="actions">
             <button
@@ -1078,7 +1490,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                 void send(confirm.next, confirm.audience);
               }}
             >
-              {t("Send to this audience", "确认发送")}
+              {msg(t, "pane.sendToThisAudience")}
             </button>
           </div>
         </Popup>
@@ -1094,183 +1506,27 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
           ref={log}
           className="log scroll grow"
           tabIndex={0}
-          aria-label={title + t(" messages", " 的消息")}
+          aria-label={title + msg(t, "pane.messages")}
         >
-          {blank ? (
-            <Welcome project={project} />
+          {blank && !sending ? (
+            <Welcome project={project} root={target?.root} />
           ) : (
             <div className="paper conversation">
-              {rows.map((row, i) => {
-                const k = row.seq + "-" + i;
-                if ("message" in row) {
-                  const m = row.message;
-                  return m.role === "user" ? (
-                    <div
-                      key={k}
-                      data-item={m.itemId}
-                      data-seq={row.seq}
-                      className="user"
-                    >
-                      {m.text}
-                    </div>
-                  ) : (
-                    <article
-                      key={k}
-                      data-item={m.itemId}
-                      data-seq={row.seq}
-                      className="answer"
-                    >
-                      <div className="row agent">
-                        <Glyph provider={provider} />
-                        <b>{name}</b>
-                        <small>
-                          {m.turnModel ?? target?.model} &nbsp;·&nbsp;{" "}
-                          {row.timestamp &&
-                            new Date(row.timestamp).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                        </small>
-                      </div>
-                      <Answer value={m.text} />
-                      {!state.shared && (
-                        <ReplyChanges
-                          reopen={() => d.inspect("diff")}
-                          activity={state.activity}
-                          latest={m.turnId}
-                          href={"#session/" + state.sid + "/review/turn/"}
-                          t={t}
-                        />
-                      )}
-                      <div className="row responseActions">
-                        <Tool
-                          icon="copy"
-                          label={t("Copy reply", "复制回答")}
-                          onClick={() => navigator.clipboard.writeText(m.text)}
-                        />
-                        {!c.readOnly && (
-                          <>
-                            <Tool
-                              icon="quote"
-                              label={t("Quote in message", "引用到输入框")}
-                              onClick={() => {
-                                edit(
-                                  draft +
-                                    m.text
-                                      .split("\n")
-                                      .map((s) => "> " + s)
-                                      .join("\n") +
-                                    "\n",
-                                );
-                                composer.current?.focus();
-                              }}
-                            />
-                            <Tool
-                              icon="retry"
-                              label={t("Regenerate", "重新生成")}
-                              disabled={
-                                !c.ready ||
-                                !!state.active ||
-                                !!submitted ||
-                                state.controls.blocksStart ||
-                                !!blocked
-                              }
-                              onClick={() => {
-                                const prior = rows
-                                  .slice(0, i)
-                                  .reverse()
-                                  .find(
-                                    (x) =>
-                                      "message" in x &&
-                                      x.message.role === "user",
-                                  );
-                                if (prior && "message" in prior) {
-                                  const text = prior.message.text;
-                                  if (
-                                    !text.trim() ||
-                                    resolveSlash(text, []).kind !== "text" ||
-                                    text.trimStart().startsWith("!") ||
-                                    (target &&
-                                      (!prior.message.source?.endsWith(
-                                        " · " + state.bindingId,
-                                      ) ||
-                                        (prior.message.turnModel &&
-                                          prior.message.turnModel !==
-                                            target.model)))
-                                  ) {
-                                    toast(
-                                      t(
-                                        "Review this request and its original target before sending again.",
-                                        "请先核对原请求及其目标后再发送。",
-                                      ),
-                                    );
-                                    return;
-                                  }
-                                  void c.submit(
-                                    {
-                                      type: "turn.start",
-                                      payload: content(text),
-                                    },
-                                    text,
-                                  );
-                                }
-                              }}
-                            />
-                            <Tool
-                              icon="split"
-                              label={t("Continue alongside", "在旁边继续提问")}
-                              disabled={
-                                !c.ready || !target || !project || creating
-                              }
-                              onClick={() => void alongside(m.text)}
-                            />
-                          </>
-                        )}
-                        {duration(m.turnId)}
-                      </div>
-                    </article>
-                  );
-                }
-                if ("tool" in row)
-                  return look.value.trace === false ? null : (
-                    <div className="trace" data-seq={row.seq} key={k}>
-                      <details>
-                        <summary>
-                          <Icon name="terminal" />
-                          <span className="cut">
-                            {row.tool.start.detail || row.tool.start.label}
-                          </span>
-                          {more}
-                        </summary>
-                        <pre>{row.tool.output}</pre>
-                      </details>
-                    </div>
-                  );
-                const event = "event" in row ? row.event : row.agent;
-                if (
-                  event.type === "turn.completed" &&
-                  !event.permissionDenied &&
-                  event.turnId &&
-                  timing.get(event.turnId)?.end &&
-                  state.messages.some(
-                    (m) => m.turnId === event.turnId && m.role !== "user",
-                  )
-                )
-                  return null;
-                const label =
-                  "agent" in row
-                    ? [event.label, event.detail].filter(Boolean).join(" · ")
-                    : result(event, t, name);
-                return label ? (
-                  <div className="small mute banner" key={k} data-seq={row.seq}>
-                    {label}
-                  </div>
-                ) : null;
-              })}
-              <Thinking
-                key={look.value.thinking + state.active?.turnId}
-                c={c}
-              />
+              {timeline}
+              {sending && submitted && (
+                <div className="user" data-pending={submitted.command}>
+                  {printable(submitted.value)}
+                  <small role="status">
+                    {" "}
+                    ·{" "}
+                    {submitted.turnId
+                      ? msg(t, "pane.accepted")
+                      : c.pending
+                        ? msg(t, "pane.sending")
+                        : msg(t, "pane.checkingDelivery")}
+                  </small>
+                </div>
+              )}
               {state.active?.state === "unknown" ? (
                 <Uncertain
                   c={c}
@@ -1285,15 +1541,17 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                 />
               ) : (
                 state.active &&
-                (!c.display?.thinking ||
-                  ["ended", "idle"].includes(c.display.thinking.status)) && (
+                signal?.turnId !== state.active.turnId &&
+                !state.messages.some(
+                  (m) => m.turnId === state.active?.turnId && m.role !== "user",
+                ) && (
                   <div className="row mute">
                     <i className="spin" />
                     {name}
                   </div>
                 )
               )}
-              <Requests c={c} grants={grants} />
+              <Requests c={c} grants={grants} checkout={approvalCheckout} />
             </div>
           )}
         </div>
@@ -1304,7 +1562,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
               onClick={latest}
             >
               <Icon name="down" />
-              {t("Back to latest", "回到最新")}
+              {msg(t, "actions.backToLatest")}
             </button>
           </div>
         )}
@@ -1313,44 +1571,69 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
             <Inspector
               c={c}
               project={project}
-              cite={() => toast(t("Read only", "只读会话"))}
+              cite={() => toast(msg(t, "pane.readOnly"))}
             />
             <div className="banner">
               {!state.archived && state.profile === "rpi-history"
-                ? t("Imported history · Read only", "导入历史 · 只读")
+                ? msg(t, "pane.importedHistoryReadOnly")
                 : state.shared
-                  ? t("Read only", "只读会话")
-                  : t("Archived session", "已归档会话")}
+                  ? msg(t, "pane.readOnly")
+                  : msg(t, "pane.archivedSession")}
               {!state.archived && (
                 <button
                   className="border"
-                  aria-label={t(
-                    "Run details and context",
-                    "运行详情与上下文用量",
-                  )}
-                  onClick={() => {
-                    if (secondary) d.swap();
-                    d.showPanel("context");
-                  }}
+                  aria-label={msg(t, "pane.runDetailsAndContext")}
+                  onClick={context}
                 >
                   <Icon name="gauge" />
-                  {t("Run details", "运行详情")}
+                  {msg(t, "inspector.runDetails")}
                 </button>
               )}
+              {!state.archived &&
+                !state.shared &&
+                state.profile === "rpi-history" && (
+                  <button
+                    onClick={async () => {
+                      try {
+                        await changeSession(user, state, { action: "resume" });
+                        void d.jump(state.sid);
+                      } catch {
+                        toast(
+                          msg(t, "pane.checkHistoryAndAccessBeforeResuming"),
+                        );
+                      }
+                    }}
+                  >
+                    {msg(t, "pane.resumeHistory")}
+                  </button>
+                )}
               {state.archived && !state.shared && (
                 <button
                   onClick={async () => {
-                    await changeSession(user, state, { action: "reopen" });
+                    if (
+                      state.native?.provider === "acp" &&
+                      !window.confirm(
+                        msg(t, "pane.verifyTheACPHostAndSessionBefore"),
+                      )
+                    )
+                      return;
+                    try {
+                      await changeSession(user, state, { action: "reopen" });
+                    } catch {
+                      toast(msg(t, "pane.couldNotReopenRefreshSessionStatus"));
+                      return;
+                    }
                     void d.jump(state.sid);
                   }}
                 >
-                  {t("Reopen", "取消归档")}
+                  {msg(t, "pane.reopen")}
                 </button>
               )}
             </div>
           </div>
         ) : (
           <Composer
+            context={context}
             permission={c.permission}
             changePermission={c.changePermission}
             preparing={preparing}
@@ -1391,16 +1674,25 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
             )}
             {!connected && (
               <div className="banner small">
-                {t("Connecting…", "正在连接…")}
+                {msg(t, "pane.connecting")}
                 <button onClick={c.refresh}>
-                  {t("Reconnect", "重新连接")}
+                  {msg(t, "inspector.reconnect")}
                 </button>
               </div>
             )}
             {c.unsent.map((item, i) => (
               <details className="banner" key={i}>
-                <summary>{t("Unsent message", "未发送消息")}</summary>
-                <pre>{typeof item === "string" ? item : item.value}</pre>
+                <summary>{msg(t, "pane.unsentMessage")}</summary>
+                <pre>
+                  {printable(typeof item === "string" ? item : item.value)}
+                </pre>
+                <button
+                  onClick={() =>
+                    c.compose({ unsent: c.unsent.filter((_, n) => n !== i) })
+                  }
+                >
+                  {msg(t, "pane.deleteLocalCopy")}
+                </button>
                 <button
                   disabled={!!draft || !!files.length}
                   onClick={() =>
@@ -1414,61 +1706,62 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                     })
                   }
                 >
-                  {t("Restore", "恢复")}
+                  {msg(t, "pane.restore")}
                 </button>
               </details>
             ))}
             {notice && (
               <div role="alert" className="banner small">
                 {notice.recovered
-                  ? t(
-                      "Message not sent. Your draft was kept.",
-                      "消息未发送，已保留草稿。",
-                    )
+                  ? msg(t, "pane.messageNotSentYourDraftWasKept")
                   : notice.grokRefused
-                    ? t(
-                        "Check the original Grok service and model.",
-                        "请核对原 Grok 服务与模型。",
-                      )
+                    ? msg(t, "pane.checkTheOriginalGrokServiceAndModel")
                     : errorHint(notice.code, t) ||
                       (notice.refused || notice.conflict
-                        ? t("Request refused.", "请求被拒绝。")
-                        : t(
-                            "Outcome unknown. Check the receipt before retrying.",
-                            "结果未知，重试前请核对回执。",
+                        ? msg(t, "pane.requestRefused")
+                        : msg(
+                            t,
+                            "pane.outcomeUnknownCheckTheReceiptBeforeRetrying",
                           ))}
                 {notice.target && (
                   <button onClick={() => c.checkReceipt("status")}>
-                    {t("Check receipt", "核对回执")}
+                    {msg(t, "inspector.checkReceipt")}
                   </button>
                 )}
                 <Tool
                   icon="x"
-                  label={t("Dismiss", "关闭提示")}
+                  label={msg(t, "pane.dismiss")}
                   onClick={c.dismiss}
                 />
               </div>
             )}
             {submitted && !submitted.turnId && !c.pending && (
               <div className="banner">
-                {t("Delivery unknown", "投递结果未知")}
+                {msg(t, "pane.deliveryUnknown")} · {submitted.command}
+                <pre>{printable(submitted.value)}</pre>
+                <button
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        msg(t, "pane.discardThisLocalCopyThisDoesNot"),
+                      )
+                    )
+                      c.compose(retire(saved.data.composition));
+                  }}
+                >
+                  {msg(t, "pane.discardLocalCopy")}
+                </button>
                 <button onClick={() => c.checkReceipt("draft")}>
-                  {t("Check receipt", "核对回执")}
+                  {msg(t, "inspector.checkReceipt")}
                 </button>
               </div>
             )}
             {blocked && (
               <div role="alert" className="banner small">
                 {legacy
-                  ? t(
-                      "RPi service unverified. Older sessions may lack a service address. Verify the original API and address with the host administrator.",
-                      "无法核实 RPi 服务。旧会话可能未记录服务地址，请管理员核对原 API 和地址。",
-                    )
+                  ? msg(t, "pane.rpiServiceUnverifiedOlderSessionsMayLack")
                   : report.missing
-                    ? t(
-                        "Cannot verify the workspace. Check --project-root on the server.",
-                        "无法核实工作区。请检查服务启动时的 --project-root 是否指向原项目根目录。",
-                      )
+                    ? msg(t, "pane.cannotVerifyTheWorkspaceCheckProjectRoot")
                     : reason(
                         report.denied ? "denied" : report.report?.status,
                         t,
@@ -1482,7 +1775,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                     composer.current?.focus();
                   }}
                 >
-                  {t("Check again", "重新检查")}
+                  {msg(t, "pane.checkAgain")}
                 </button>
               </div>
             )}
@@ -1514,42 +1807,29 @@ function Uncertain({ c }: { c: Conversation }) {
   }
   return (
     <section className="decision">
-      <strong>{t("Outcome unknown", "执行结果未知")}</strong>
-      <p>
-        {t(
-          "New turns are paused. Inspect the history and workspace before deciding whether to end tracking.",
-          "已暂停新轮次。请先检查历史和工作区，再决定是否结束跟踪。",
-        )}
-      </p>
+      <strong>{msg(t, "pane.outcomeUnknown")}</strong>
+      <p>{msg(t, "pane.newTurnsArePausedInspectTheHistory")}</p>
       {attempt && (
         <button
           className="border"
           disabled={!enabled}
           onClick={() => open(true)}
         >
-          {t("Review unknown attempt", "核对未知尝试")}
+          {msg(t, "pane.reviewUnknownAttempt")}
         </button>
       )}
       {attempt && review && (
-        <Popup
-          title={t("Review unknown attempt", "核对未知尝试")}
-          close={close}
-        >
-          <p>
-            {t(
-              "This operation may already have run. Closing ends tracking without claiming success or sending again.",
-              "此操作可能已经执行。关闭只结束跟踪，不标记成功，也不重发。",
-            )}
-          </p>
+        <Popup title={msg(t, "pane.reviewUnknownAttempt")} close={close}>
+          <p>{msg(t, "pane.thisOperationMayAlreadyHaveRunClosing")}</p>
           <dl>
             {[
-              [t("Server", "服务"), location.host],
-              [t("Session", "会话"), state.sid],
-              [t("Binding", "绑定"), state.bindingId],
-              [t("Turn", "轮次"), state.active?.turnId],
-              [t("Operation", "操作"), attempt.operation],
-              [t("Attempt", "尝试"), attempt.attemptId],
-              [t("Revision", "版本"), state.revision],
+              [msg(t, "pane.server"), location.host],
+              [msg(t, "displaypanel.session"), state.sid],
+              [msg(t, "displaypanel.binding"), state.bindingId],
+              [msg(t, "displaypanel.turn"), state.active?.turnId],
+              [msg(t, "pane.operation"), attempt.operation],
+              [msg(t, "actions.attempt"), attempt.attemptId],
+              [msg(t, "inspector.revision"), state.revision],
             ].map(([key, value]) => (
               <div key={key}>
                 <dt>{key}</dt>
@@ -1558,8 +1838,7 @@ function Uncertain({ c }: { c: Conversation }) {
             ))}
           </dl>
           <strong>
-            {t("Last confirmed events through", "最近确认至事件")} #
-            {state.through}
+            {msg(t, "pane.lastConfirmedEventsThrough")} #{state.through}
           </strong>
           <ol>
             {state.events.slice(-5).map((event) => (
@@ -1570,14 +1849,8 @@ function Uncertain({ c }: { c: Conversation }) {
           </ol>
           <p>
             {attempt.child
-              ? t(
-                  "The main turn remains frozen for separate review.",
-                  "主轮次保持冻结，须单独核对。",
-                )
-              : t(
-                  "This closes the current turn. Blocked entries stay blocked.",
-                  "将关闭当前轮次。队列中受阻的消息仍保持阻塞。",
-                )}
+              ? msg(t, "pane.theMainTurnRemainsFrozenForSeparate")
+              : msg(t, "pane.thisClosesTheCurrentTurnBlockedEntries")}
           </p>
           <label>
             <input
@@ -1585,13 +1858,10 @@ function Uncertain({ c }: { c: Conversation }) {
               checked={accepted}
               onChange={(e) => accept(e.target.checked)}
             />
-            {t(
-              "I checked the evidence and accept the risk of an unknown outcome.",
-              "我已核对证据并接受结果未知的风险。",
-            )}
+            {msg(t, "pane.iCheckedTheEvidenceAndAcceptThe")}
           </label>
           <div className="actions">
-            <button onClick={close}>{t("Go back", "返回")}</button>
+            <button onClick={close}>{msg(t, "actions.goBack")}</button>
             <button
               className="primary"
               disabled={!enabled || !accepted}
@@ -1608,7 +1878,7 @@ function Uncertain({ c }: { c: Conversation }) {
                 });
               }}
             >
-              {t("Close without retry", "关闭跟踪且不重试")}
+              {msg(t, "pane.closeWithoutRetry")}
             </button>
           </div>
         </Popup>
@@ -1617,58 +1887,47 @@ function Uncertain({ c }: { c: Conversation }) {
   );
 }
 
-function Requests({ c, grants }: { c: Conversation; grants: Grants }) {
+function Requests({
+  c,
+  grants,
+  checkout,
+}: {
+  c: Conversation;
+  grants: Grants;
+  checkout: string;
+}) {
   const t = useText(),
     { approval, input, detail, canAllow } = c.state.controls;
+  const simulated = !detail && /^mock(-[a-z0-9]{1,24})?$/.test(c.state.profile);
+  const description =
+    detail || msg(t, simulated ? "agents.practiceHelp" : "agents.noDetail");
   function risk() {
-    const agent = c.state.native?.provider;
     const action = detail ?? "";
-    if (!canAllow)
-      return t(
-        "Only denial is available for this request.",
-        "此请求只能拒绝。",
-      );
-    if (agent === "claude") {
+    if (!canAllow) return msg(t, "pane.onlyDenialIsAvailableForThisRequest");
+    if (simulated) return null;
+    if (action.startsWith("Claude Code · ")) {
       if (/^Claude Code · Web(?:Search|Fetch) · /u.test(action))
-        return t(
-          "The request below goes to an external service.",
-          "下方请求将发送到外部服务。",
-        );
+        return msg(t, "pane.theRequestBelowGoesToAnExternal");
       if (action.startsWith("Claude Code · ReportFindings · "))
-        return t(
-          "The requesting model will receive this report.",
-          "发起请求的模型将收到这份报告。",
-        );
+        return msg(t, "pane.theRequestingModelWillReceiveThisReport");
       if (action.startsWith("Claude Code · ScheduleWakeup · "))
-        return t(
-          "One scheduled follow-up will incur additional model usage.",
-          "本轮将安排一次后续请求，产生额外模型用量。",
-        );
+        return msg(t, "pane.oneScheduledFollowUpWillIncurAdditional");
     }
+    if (action.includes("\nHost access · "))
+      return msg(t, "pane.hostCommandsMayAccessOtherFilesAnd");
     if (
-      (agent === "rpi" || agent === "pi") &&
-      action.includes("\nHost access · ")
+      action.startsWith("Claude Code · Read\n") ||
+      action.startsWith("RPi · read\n") ||
+      (action.startsWith("Pi · ") && action.split("\n")[1]?.startsWith("Read "))
     )
-      return t(
-        "Host commands may access other files and the network.",
-        "主机命令可能访问其他文件和网络。",
-      );
-    if (
-      (agent === "claude" && action.startsWith("Claude Code · Read\n")) ||
-      (agent === "rpi" && action.startsWith("RPi · read\n")) ||
-      (agent === "pi" && action.split("\n")[1]?.startsWith("Read "))
-    )
-      return t(
-        "The requesting model will receive the file contents.",
-        "请求读取的文件内容将发送给该模型。",
-      );
-    return t(
-      "This operation can expose files or change the workspace.",
-      "此操作可能读取文件或更改工作区。",
-    );
+      return msg(t, "pane.theRequestingModelWillReceiveTheFile");
+    return msg(t, "pane.thisOperationCanExposeFilesOrChange");
   }
   const [later, defer] = useState<string>();
   const turn = c.state.active?.turnId;
+  const d = useStudio(),
+    target = c.state.native;
+  const origin = d.entries.find((e) => e.session.id === c.state.sid);
   const answer = c.saved.answer;
   useEffect(() => {
     if (answer && (answer.id !== input?.id || answer.turnId !== turn))
@@ -1679,29 +1938,42 @@ function Requests({ c, grants }: { c: Conversation; grants: Grants }) {
     <>
       {approval && later === approval && (
         <button onClick={() => defer(undefined)}>
-          {t("Review approval", "继续审批")}
+          {msg(t, "pane.reviewApproval")}
         </button>
       )}
       {approval && later !== approval && (
         <div className="card decision" data-request={approval}>
           <div className="row strong">
             <Icon name="shield" c="accent" />
-            {t("Approval required", "需要审批")} {spacer}
+            {simulated
+              ? msg(t, "agents.practice")
+              : msg(t, "pane.approvalRequired")}
+            {detail &&
+              " · " +
+                printable(detail.trim().split("\n")[0]!.slice(0, 96))}{" "}
+            {spacer}
             <button onClick={() => defer(approval)}>
-              {t("Later", "稍后处理")}
+              {msg(t, "pane.later")}
             </button>
           </div>
           <p className="small">
-            {c.state.native?.host} · {c.state.native?.root} ·{" "}
-            {c.state.active?.turnModel ?? c.state.native?.model}
-            <br />
-            {c.state.active?.source}
+            {[
+              d.serverName,
+              target?.host,
+              origin?.project?.name,
+              target?.root,
+              checkout,
+              target ? agentNames[target.provider] : c.state.profile,
+              c.state.active?.turnModel ?? target?.model,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </p>
           <p className="small">{risk()}</p>
           <div className="cmdPreview">
             <Icon name="terminal" />
             <code style={{ whiteSpace: "pre-wrap" }}>
-              {printable(detail ?? "")}
+              {printable(description)}
             </code>
           </div>
           <div className="cluster decide">
@@ -1710,13 +1982,13 @@ function Requests({ c, grants }: { c: Conversation; grants: Grants }) {
                 className="border"
                 onClick={() => c.changePermission("ask")}
               >
-                {t("Switch to Ask when needed", "切回需要时询问")}
+                {msg(t, "pane.switchToAskWhenNeeded")}
               </button>
             )}
             {canAllow && c.permission === "ask" && (
               <button
                 className="primary"
-                disabled={!c.mayRespond}
+                disabled={!c.mayRespond || (!detail && !simulated)}
                 onClick={() =>
                   c.submit({
                     type: "approval.respond",
@@ -1724,7 +1996,7 @@ function Requests({ c, grants }: { c: Conversation; grants: Grants }) {
                   })
                 }
               >
-                {t("Allow once", "允许一次")}
+                {msg(t, "pane.allowOnce")}
               </button>
             )}
             {canAllow &&
@@ -1737,10 +2009,7 @@ function Requests({ c, grants }: { c: Conversation; grants: Grants }) {
                   disabled={!grants.live}
                   onClick={() => grants.change("file")}
                 >
-                  {t(
-                    "Allow this file for this session",
-                    "允许当前会话读取此文件",
-                  )}
+                  {msg(t, "pane.allowThisFileForThisSession")}
                 </button>
               )}
             <button
@@ -1753,14 +2022,14 @@ function Requests({ c, grants }: { c: Conversation; grants: Grants }) {
                 })
               }
             >
-              {t("Deny", "拒绝")}
+              {msg(t, "pane.deny")}
             </button>
           </div>
         </div>
       )}
       {input && later === input.id && (
         <button onClick={() => defer(undefined)}>
-          {t("Resume reply", "继续回答")}
+          {msg(t, "pane.resumeReply")}
         </button>
       )}
       {input && input.id !== later && (
@@ -1797,6 +2066,8 @@ function Requests({ c, grants }: { c: Conversation; grants: Grants }) {
   );
 }
 type ComposeProps = {
+  context?: () => void;
+  transport?: ModelChoice["native"]["composer"];
   permission: Permission;
   changePermission: (v: Permission) => void;
   preparing?: boolean;
@@ -1806,8 +2077,9 @@ type ComposeProps = {
   files: Selection[];
   attach: (files: Selection[]) => void;
   c?: Conversation;
+  checking?: boolean;
   blank: boolean;
-  provider: Provider;
+  provider: Provider | undefined;
   project: Target | undefined;
   model: string;
   effort: string;
@@ -1819,7 +2091,10 @@ type ComposeProps = {
   disabled: boolean;
   children: ReactNode;
 };
+let lastComposer: Element | null = null;
 function Composer({
+  context,
+  transport,
   permission,
   changePermission,
   preparing = false,
@@ -1830,6 +2105,7 @@ function Composer({
   attach,
   c,
   blank,
+  checking,
   provider,
   project,
   model,
@@ -1845,6 +2121,7 @@ function Composer({
   const d = useStudio(),
     { t, user } = d;
   function showPanel(name: Parameters<typeof d.showPanel>[0]) {
+    if (name === "context" && context) return context();
     if (c && c.state.sid !== d.sid) d.swap();
     d.showPanel(name);
   }
@@ -1880,24 +2157,37 @@ function Composer({
     [cursor, move] = useState(0),
     [skip, ignore] = useState(""),
     [ime, composing] = useState(false);
-  const path = /(?:^|\s)@([^\s]*)$/.exec(draft)?.[1];
-  const slash = /(?:^|\s)\/([a-z]*)$/.exec(draft)?.[1];
-  const shortcuts = [
-    ["status", "list", t("View session capabilities", "查看会话能力")],
-    ["model", "spark", t("Switch session model", "切换会话模型")],
-    ["effort", "gauge", t("Change thinking level", "调整思考强度")],
-    ["turn", "clock", t("This turn only", "仅本轮参数")],
+  const [caret, place] = useState(draft.length);
+  const [focused, focus] = useState(false);
+  const before = draft.slice(0, caret),
+    suffix = draft.slice(caret);
+  function insert(prefix: string) {
+    edit(prefix + suffix);
+    place(prefix.length);
+    requestAnimationFrame(() => {
+      const el = input.current;
+      if (el?.value === prefix + suffix)
+        el.setSelectionRange(prefix.length, prefix.length);
+    });
+  }
+  const path = /(?:^|\s)@([^\s]*)$/.exec(before)?.[1];
+  const slash = /(?:^|\s)\/([a-z]*)$/.exec(before)?.[1];
+  const shortcuts = (
     [
-      "permissions",
-      "shield",
-      t("Session permissions and approvals", "会话权限与审批"),
-    ],
-    ["thinking", "spark", t("Choose thinking display", "选择思考显示方式")],
-    ["context", "gauge", t("View run details", "查看运行详情")],
-    ["review", "diff", t("Review workspace", "审阅工作区")],
-    ["files", "folder", t("Add project reference", "添加项目引用")],
-    ["new", "edit", t("New session in this project", "同项目新建会话")],
-  ] as const;
+      ["status", "list", msg(t, "pane.viewSessionCapabilities")],
+      ["model", "spark", msg(t, "pane.switchSessionModel")],
+      ["effort", "gauge", msg(t, "pane.changeThinkingLevel")],
+      ["turn", "clock", msg(t, "pane.thisTurnOnly")],
+      ["permissions", "shield", msg(t, "pane.sessionPermissionsAndApprovals")],
+      ["thinking", "spark", msg(t, "pane.chooseThinkingDisplay")],
+      ["context", "gauge", msg(t, "pane.viewRunDetails")],
+      ["review", "diff", msg(t, "pane.reviewWorkspace")],
+      ["files", "folder", msg(t, "pane.addProjectReference")],
+      ["new", "edit", msg(t, "pane.newSessionInThisProject")],
+    ] as const
+  ).filter(
+    ([command]) => provider || !["model", "effort", "turn"].includes(command),
+  );
   const commands = [
     ...new Set([
       ...shortcuts.map(([name]) => name),
@@ -1910,19 +2200,19 @@ function Composer({
     item.join(" ").toLowerCase().includes(query),
   );
   const descriptions = new Map([
-    ["tools.read", t("Read files", "读取文件")],
-    ["tools.write", t("Modify files", "修改文件")],
-    ["tools.shell", t("Run commands", "运行命令")],
-    ["session.tree", t("Session tree", "会话树")],
-    ["session.stats", t("Session statistics", "会话统计")],
-    ["permission.mode", t("Permission mode", "权限模式")],
-    ["session.compact.start", t("Compact context", "压缩上下文")],
-    ["agent.delegate", t("Delegate a task", "委派任务")],
-    ["output.structured", t("Structured output", "结构化输出")],
-    ["thinking.level.cycle", t("Thinking level", "思考强度")],
-    ["read", t("Read files", "读取文件")],
-    ["edit", t("Modify files", "修改文件")],
-    ["bash", t("Run commands", "运行命令")],
+    ["tools.read", msg(t, "pane.readFiles")],
+    ["tools.write", msg(t, "pane.modifyFiles")],
+    ["tools.shell", msg(t, "pane.runCommands")],
+    ["session.tree", msg(t, "pane.sessionTree")],
+    ["session.stats", msg(t, "pane.sessionStatistics")],
+    ["permission.mode", msg(t, "pane.permissionMode")],
+    ["session.compact.start", msg(t, "pane.compactContext")],
+    ["agent.delegate", msg(t, "pane.delegateATask")],
+    ["output.structured", msg(t, "pane.structuredOutput")],
+    ["thinking.level.cycle", msg(t, "models.thinkingLevel")],
+    ["read", msg(t, "pane.readFiles")],
+    ["edit", msg(t, "pane.modifyFiles")],
+    ["bash", msg(t, "pane.runCommands")],
   ]);
   const features =
     open?.name === "caps"
@@ -1932,16 +2222,16 @@ function Composer({
             label: descriptions.get(name) ?? name,
             note:
               state.effective === "available"
-                ? t("Available", "可用")
+                ? msg(t, "inspector.available")
                 : state.effective === "unknown"
-                  ? t("Not reported", "未报告")
-                  : t("Unavailable", "不可用"),
+                  ? msg(t, "pane.notReported")
+                  : msg(t, "menucommands.unavailable"),
             visible: state.effective === "available",
           })),
           ...(live?.report?.observed ?? []).map((name) => ({
             name,
             label: descriptions.get(name) ?? name,
-            note: t("Observed in this session", "本会话已使用"),
+            note: msg(t, "pane.observedInThisSession"),
             visible: true,
           })),
         ].filter(
@@ -1954,28 +2244,25 @@ function Composer({
         )
       : [];
   const options =
-    ime || draft === skip
+    !focused || ime || draft === skip
       ? []
       : slash !== undefined
         ? commands
         : path !== undefined
           ? matches
           : [];
-  const accepts = ["codex", "pi", "rpi", "claude"].includes(provider);
-  useEffect(() => {
-    if (!project || branch) return;
-    const ctl = new AbortController();
-    void treeStatus(
-      { user, project: project.id, workspace: project.workspaceId },
-      ctl.signal,
-    )
-      .then((res) => {
-        if (res.branch && !ctl.signal.aborted)
-          d.named((old) => new Map(old).set(project.workspaceId, res.branch!));
-      })
-      .catch(() => {});
-    return () => ctl.abort();
-  }, [project?.workspaceId]);
+  const support = live?.report?.composer ?? transport;
+  const accepts = live?.report
+    ? live.has("input.projectFile")
+    : support?.project !== false;
+  const deviceInput = live?.report
+    ? live.has("input.file") || live.has("input.image")
+    : support?.device !== false;
+  const canTune =
+    live?.has("reasoning") ||
+    live?.has("model.set") ||
+    !!support?.catalogModels ||
+    !live?.report;
   useEffect(() => {
     move(0);
     results([]);
@@ -2014,11 +2301,9 @@ function Composer({
       ctl.abort();
     };
   }, [path, ime, accepts, project?.workspaceId]);
-  function cite(file: Selection) {
+  function cite(file: Selection, returnFocus = true) {
     if (!accepts) {
-      toast(
-        t("This agent cannot receive references.", "当前 Agent 不支持引用。"),
-      );
+      toast(msg(t, "pane.thisAgentCannotReceiveReferences"));
       return;
     }
     if (
@@ -2035,14 +2320,17 @@ function Composer({
     try {
       updateFiles([...activeSelection.current.files, file]);
     } catch {
-      toast(t("Attachment limit reached.", "已达到附件上限。"));
+      toast(msg(t, "pane.attachmentLimitReached"));
       return;
     }
-    if (d.narrow) d.inspect(undefined);
-    input.current?.focus();
+    if (returnFocus) {
+      if (d.narrow) d.inspect(undefined);
+      input.current?.focus();
+    }
   }
   async function choosePath(item: string, mention: boolean) {
     if (preparing) return;
+    const origin = document.activeElement;
     count((n) => n + 1);
     try {
       const file = c
@@ -2061,24 +2349,25 @@ function Composer({
             new AbortController().signal,
           );
       if (!activeSelection.current.accepts) return;
-      cite(file);
+      // A delayed reference belongs to this draft, even after focus moves.
+      cite(file, !mention && document.activeElement === origin);
       if (mention && activeSelection.current.draft === draft)
-        edit(draft.slice(0, draft.lastIndexOf("@")));
+        insert(before.slice(0, before.lastIndexOf("@")));
     } catch {
-      toast(t("Unable to cite file", "无法引用文件"));
+      toast(msg(t, "pane.unableToCiteFile"));
     } finally {
       count((n) => n - 1);
     }
   }
   async function pick(item: string, shortcut = false) {
     if (!shortcut && slash === undefined) return choosePath(item, true);
-    const prefix = shortcut ? draft : draft.slice(0, draft.lastIndexOf("/"));
-    edit(prefix);
+    const prefix = shortcut ? before : before.slice(0, before.lastIndexOf("/"));
+    insert(prefix);
     ignore("");
     switch (item) {
       case "turn":
-        if (c?.state.native && accepts && project) only(true);
-        else toast(t("Turn settings unavailable", "当前会话不支持本轮参数"));
+        if (c?.state.native && canTune && project) only(true);
+        else toast(msg(t, "pane.turnSettingsUnavailable"));
         break;
       case "model":
         if (input.current) openModels.current?.(input.current, false);
@@ -2102,7 +2391,7 @@ function Composer({
         showPanel("context");
         break;
       case "files":
-        edit(prefix + (prefix && !/\s$/.test(prefix) ? " " : "") + "@");
+        insert(prefix + (prefix && !/\s$/.test(prefix) ? " " : "") + "@");
         break;
       case "review":
       case "diff":
@@ -2122,8 +2411,8 @@ function Composer({
       case "clone":
       case "clear":
       case "compact":
-        edit(prefix + "/" + item);
-        ignore(prefix + "/" + item);
+        insert(prefix + "/" + item);
+        ignore(prefix + "/" + item + suffix);
         break;
       case "export":
         if (c)
@@ -2132,13 +2421,13 @@ function Composer({
             c.state,
             "jsonl",
             new AbortController().signal,
-          ).catch(() => toast(t("Export unavailable", "无法导出")));
+          ).catch(() => toast(msg(t, "pane.exportUnavailable")));
         break;
       default:
-        if (provider === "claude" && inspections.some((i) => i.name === item)) {
+        if (live?.report?.claude && inspections.some((i) => i.name === item)) {
           live?.inspect(item);
-          d.inspect("context");
-        } else edit(prefix + "/" + item + " ");
+          showPanel("context");
+        } else insert(prefix + "/" + item + " ");
     }
   }
   const [once, only] = useState(false);
@@ -2164,35 +2453,38 @@ function Composer({
       }
       updateFiles(activeSelection.current.files.filter((v) => v !== file));
     } catch {
-      toast(t("Unable to verify the upload receipt.", "无法核实上传回执。"));
+      toast(msg(t, "pane.unableToVerifyTheUploadReceipt"));
     } finally {
       count((n) => n - 1);
     }
   }
   const [confirmGrant, reviewGrant] = useState<Grants["current"]>();
-  const planning =
-    (provider === "grok" || provider === "agy") &&
-    (!c || !!live?.has("permission.mode"));
+  const planning = c ? !!live?.has("permission.mode") : !!transport?.plan;
   const restricted = permission !== "ask";
   const granted = !!(grants?.current?.workspace || grants?.current?.file);
   const mode =
     permission === "view"
-      ? t("Read only", "只读")
+      ? msg(t, "inspector.readOnly")
       : permission === "plan"
-        ? t("Plan", "规划模式")
+        ? msg(t, "pane.plan")
         : grants?.enabled &&
             (!grants.current || grants.failed || grants.uncertain)
-          ? t("Check permissions", "核实权限")
+          ? msg(t, "pane.checkPermissions")
           : grants?.current?.workspace
-            ? t("No approval for reads", "读取免审批")
+            ? msg(t, "pane.noApprovalForReads")
             : grants?.current?.file
-              ? t("1 file allowed", "已授权 1 项")
-              : t("Ask when needed", "需要时询问");
+              ? msg(t, "pane.1FileAllowed")
+              : msg(t, "pane.askWhenNeeded");
   const active = c?.state.active,
     controls = c?.state.controls;
-  const percent = c?.display?.items.find(
-    (i) => i.key === "context.percent",
-  )?.value;
+  const metric = (key: string) =>
+    c?.display?.items.find((i) => i.key === key)?.value;
+  const speed = metric("rate.output") ?? metric("rate.average"),
+    used = metric("context.used"),
+    limit = metric("context.limit");
+  const percent =
+    metric("context.percent") ??
+    (used !== undefined && limit ? (100 * used) / limit : undefined);
   const branch = project && d.branch.get(project.workspaceId);
   useLayoutEffect(() => {
     const el = input.current;
@@ -2223,9 +2515,12 @@ function Composer({
     c.compose({ delivery });
     input.current?.focus();
   }
+  const missingBytes = files.some(
+    (f) => "upload" in f && f.upload === null && !f[deviceBytes],
+  );
   async function addFiles(raw: File[]) {
-    if (!accepts || provider === "claude" || !raw.length) {
-      toast(t("Unsupported attachment", "不支持此附件"));
+    if (!deviceInput || !raw.length) {
+      toast(msg(t, "pane.unsupportedAttachment"));
       return;
     }
     if (preparing) return;
@@ -2234,22 +2529,67 @@ function Composer({
       const next = await addDevice([], raw);
       updateFiles([...activeSelection.current.files, ...next]);
     } catch {
-      toast(
-        t(
-          "Choose small text files or PNG images.",
-          "请选择较小的文本文件或 PNG 图片。",
-        ),
-      );
+      toast(msg(t, "pane.chooseSmallTextFilesOrPNGImages"));
     } finally {
       count((n) => n - 1);
     }
   }
+  useEffect(() => {
+    const pane = input.current?.closest(".pane");
+    if (!(pane instanceof HTMLElement)) return;
+    const remember = () => {
+      lastComposer = pane;
+    };
+    if (pane.contains(document.activeElement)) remember();
+    const receive = (e: Event, files: FileList | undefined) => {
+      if (!files?.length || e.defaultPrevented) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const direct = target?.closest(".pane");
+      const fallback = lastComposer?.isConnected
+        ? lastComposer
+        : document.querySelector(".pane:has(.box textarea)");
+      const focused = document.activeElement?.closest(".pane");
+      if ((direct ?? focused ?? fallback) !== pane) return;
+      if (
+        e.type === "paste" &&
+        target?.closest("input,textarea,[contenteditable]") &&
+        target !== input.current
+      )
+        return;
+      e.preventDefault();
+      if (
+        document.querySelector("#layer [role=dialog]") ||
+        pane.closest("[inert]") ||
+        c?.readOnly ||
+        preparing
+      )
+        return;
+      void addFiles([...files]);
+    };
+    const drop = (e: DragEvent) => receive(e, e.dataTransfer?.files);
+    const paste = (e: ClipboardEvent) => receive(e, e.clipboardData?.files);
+    const over = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    pane.addEventListener("focusin", remember);
+    pane.addEventListener("pointerdown", remember);
+    document.addEventListener("drop", drop);
+    document.addEventListener("paste", paste);
+    document.addEventListener("dragover", over);
+    return () => {
+      pane.removeEventListener("focusin", remember);
+      pane.removeEventListener("pointerdown", remember);
+      document.removeEventListener("drop", drop);
+      document.removeEventListener("paste", paste);
+      document.removeEventListener("dragover", over);
+    };
+  }, [deviceInput, preparing, input, c?.readOnly]);
   const [stopping, stop] = useState<string>();
   useLayoutEffect(() => {
     const id = c?.state.sid ?? "";
     d.actions.set(id, {
       run: (item) => void pick(item, true),
-      turn: !!c?.state.native && !!project && accepts,
+      turn: !!c?.state.native && !!project && canTune,
     });
     return () => {
       d.actions.delete(id);
@@ -2258,14 +2598,19 @@ function Composer({
   const delivery = c?.saved.data.composition.delivery;
   const label =
     delivery?.type === "turn.steer"
-      ? t("Send steering message", "发送引导消息")
+      ? msg(t, "pane.sendSteeringMessage")
       : delivery?.type === "turn.follow_up"
-        ? t("Send follow-up", "发送补充消息")
+        ? msg(t, "pane.sendFollowUp")
         : active
-          ? t("Queue message", "排队发送")
-          : t("Send message", "发送消息");
+          ? msg(t, "pane.queueMessage")
+          : msg(t, "pane.sendMessage");
   return (
     <section className="compose paper">
+      {missingBytes && (
+        <div role="alert" className="banner">
+          {msg(t, "pane.deviceFilesMustBeRemovedAndReselected")}
+        </div>
+      )}
       <Inspector
         restricted={restricted}
         c={c}
@@ -2277,60 +2622,40 @@ function Composer({
       />
       {/^\s*\/subagent\s/.test(draft) && (
         <div className="banner small">
-          {t(
-            "The delegated task runs in this workspace and may use additional model quota. Only the task after /subagent will be delegated.",
-            "子任务将在当前工作区运行，可能消耗额外模型额度。仅委派 /subagent 后的任务。",
-          )}
+          {msg(t, "pane.theDelegatedTaskRunsInThisWorkspace")}
         </div>
       )}
       {children}
       {restricted && (
         <div className="banner small">
           {permission === "view"
-            ? t(
-                "View only in this tab. Sending and approving are paused. Existing work continues.",
-                "当前标签页仅供查看，不发送消息或同意审批。已启动的任务仍会继续。",
-              )
+            ? msg(t, "pane.viewOnlyInThisTabSendingAnd")
             : !planning
-              ? t(
-                  "Planning is unavailable for this agent. Nothing will be sent.",
-                  "此 Agent 不支持原生规划模式，不会发送。",
-                )
-              : t(
-                  "Each plain text message requests native planning. Host permissions still apply.",
-                  "每条纯文本消息均请求原生规划模式，实际权限遵循主机策略。",
-                )}
+              ? msg(t, "pane.planningIsUnavailableForThisAgentNothing")
+              : msg(t, "pane.eachPlainTextMessageRequestsNativePlanning")}
           <button onClick={() => changePermission("ask")}>
-            {t("Switch to Ask when needed", "切回需要时询问")}
+            {msg(t, "pane.switchToAskWhenNeeded")}
           </button>
         </div>
       )}
       {live?.report?.grokPlan && (
         <div className="banner">
-          {t(
-            "Grok plan active. Start a separate session for edits.",
-            "Grok 规划模式已启用。要编辑文件，请新建会话。",
-          )}
+          {msg(t, "pane.grokPlanActiveStartASeparateSession")}
         </div>
       )}
       {stopping && active?.turnId === stopping && c && (
         <Popup
-          title={t("Stop this turn?", "停止本轮运行？")}
+          title={msg(t, "pane.stopThisTurn")}
           close={() => stop(undefined)}
         >
           <p>
             {c.state.profile} · {active.turnModel ?? model} ·{" "}
             {c.state.native?.root}
           </p>
-          <p>
-            {t(
-              "Stopping does not undo completed operations. Your draft will remain.",
-              "停止不会撤销已执行的操作，草稿会保留。",
-            )}
-          </p>
+          <p>{msg(t, "pane.stoppingDoesNotUndoCompletedOperationsYour")}</p>
           <div className="actions">
             <button onClick={() => stop(undefined)}>
-              {t("Go back", "返回")}
+              {msg(t, "actions.goBack")}
             </button>
             <button
               className="primary"
@@ -2343,7 +2668,7 @@ function Composer({
                 });
               }}
             >
-              {t("Confirm stop", "确认停止")}
+              {msg(t, "pane.confirmStop")}
             </button>
           </div>
         </Popup>
@@ -2355,10 +2680,7 @@ function Composer({
         >
           {available(c.state, delivery)
             ? label
-            : t(
-                "Original turn unavailable. Clear delivery mode",
-                "原轮次不可用，清除投递方式",
-              )}{" "}
+            : msg(t, "pane.originalTurnUnavailableClearDeliveryMode")}{" "}
           <Icon name="x" />
         </button>
       )}
@@ -2366,13 +2688,13 @@ function Composer({
         {controls?.queue.map((q, i) => (
           <div className="row" key={q.entryId}>
             <small>
-              {t("Queued ", "排队 ")}
+              {msg(t, "pane.queued")}
               {i + 1}
             </small>
             <span className="cut grow">{q.text ?? q.state}</span>
             <Tool
               icon="edit"
-              label={t("Edit queued message", "编辑排队消息")}
+              label={msg(t, "pane.editQueuedMessage")}
               disabled={(!q.text && !!c?.state.native) || q.state !== "queued"}
               onClick={() =>
                 change({
@@ -2384,7 +2706,7 @@ function Composer({
             />
             <Tool
               icon="x"
-              label={t("Cancel queued message", "取消排队")}
+              label={msg(t, "pane.cancelQueuedMessage")}
               disabled={
                 !c?.ready || !["queued", "claimed", "blocked"].includes(q.state)
               }
@@ -2398,24 +2720,32 @@ function Composer({
           </div>
         ))}
       </div>
-      <div
-        className="box"
-        onDragOver={(e) => {
-          if (e.dataTransfer.types.includes("Files")) e.preventDefault();
-        }}
-        onDrop={(e) => {
-          if (e.dataTransfer.files.length) {
-            e.preventDefault();
-            void addFiles([...e.dataTransfer.files]);
-          }
-        }}
-        onPaste={(e) => {
-          if (e.clipboardData.files.length) {
-            e.preventDefault();
-            void addFiles([...e.clipboardData.files]);
-          }
-        }}
-      >
+      {options.length > 0 && (
+        <div className="suggest" onMouseDown={(e) => e.preventDefault()}>
+          {options.map((v, i) => (
+            <Option
+              key={v}
+              label={(slash === undefined ? "" : "/") + v}
+              icon={slash === undefined ? "file" : "terminal"}
+              detail={
+                slash === undefined
+                  ? undefined
+                  : (shortcuts.find((item) => item[0] === v)?.[2] ??
+                    describeCommand(
+                      v,
+                      draft,
+                      t,
+                      syntax(live) === "codex" ? live?.has : undefined,
+                      provider,
+                    ))
+              }
+              active={cursor === i}
+              onClick={() => pick(v)}
+            />
+          ))}
+        </div>
+      )}
+      <div className="box">
         {once && c?.state.native && project && (
           <TurnSettings
             key={c.state.bindingId}
@@ -2444,11 +2774,11 @@ function Composer({
           <div className="cluster">
             <button className="pill accent" onClick={() => only(true)}>
               <Icon name="clock" />
-              {t("This turn only", "仅本轮")} · {model} · {level(effort, t)}
+              {msg(t, "pane.thisTurnOnly2")} · {model} · {level(effort, t)}
             </button>
             <Tool
               icon="x"
-              label={t("Cancel turn settings", "取消本轮设置")}
+              label={msg(t, "pane.cancelTurnSettings")}
               onClick={() => {
                 c.compose({
                   inputs: files.length
@@ -2486,7 +2816,7 @@ function Composer({
             "upload" in file &&
             file.upload === "unknown" && (
               <button key={i} onClick={() => removeFile(i, true)}>
-                {t("Check upload receipt", "核对上传回执")} · {file.name}
+                {msg(t, "pane.checkUploadReceipt")} · {file.name}
               </button>
             ),
         )}
@@ -2501,52 +2831,34 @@ function Composer({
             await addFiles(raw);
           }}
         />
-        {options.length > 0 && (
-          <div className="float suggestions">
-            {options.map((v, i) => (
-              <Option
-                key={v}
-                label={(slash === undefined ? "" : "/") + v}
-                icon={slash === undefined ? "file" : "terminal"}
-                detail={
-                  slash === undefined
-                    ? undefined
-                    : (shortcuts.find((item) => item[0] === v)?.[2] ??
-                      describeCommand(
-                        v,
-                        draft,
-                        t,
-                        provider === "codex" ? live?.has : undefined,
-                        provider,
-                      ))
-                }
-                active={cursor === i}
-                onClick={() => pick(v)}
-              />
-            ))}
-          </div>
-        )}
         <textarea
+          onFocus={(e) => {
+            place(e.currentTarget.selectionStart);
+            focus(true);
+          }}
+          onBlur={() => focus(false)}
+          onSelect={(e) => {
+            place(e.currentTarget.selectionStart);
+            focus(
+              e.currentTarget === document.activeElement &&
+                e.currentTarget.selectionStart === e.currentTarget.selectionEnd,
+            );
+          }}
           onCompositionStart={() => composing(true)}
           onCompositionEnd={() => composing(false)}
-          aria-label={t("Message", "给 " + agentNames[provider] + " 的消息")}
+          aria-label={msg(t, "pane.messageFor")}
           ref={input}
           rows={1}
           placeholder={
             active
-              ? t("Keep typing, send to queue…", "继续输入，发送后排队…")
+              ? msg(t, "pane.keepTypingSendToQueue")
               : blank
-                ? t(
-                    "Describe your task, @ for files, / for commands",
-                    "描述你的任务，@ 引用文件，/ 查看命令",
-                  )
-                : t(
-                    "Follow up, @ for files, / for commands",
-                    "继续追问，输入 @ 引用文件，/ 查看命令",
-                  )
+                ? msg(t, "pane.describeYourTaskForFilesForCommands")
+                : msg(t, "pane.followUpForFilesForCommands")
           }
           value={draft}
           onChange={(e) => {
+            place(e.target.selectionStart);
             edit(e.target.value);
             ignore("");
             move(0);
@@ -2567,7 +2879,7 @@ function Composer({
                 );
                 return;
               }
-              if (e.key === "Enter" || e.key === "Tab") {
+              if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
                 e.preventDefault();
                 void pick(options[cursor] ?? options[0]!);
                 return;
@@ -2580,23 +2892,50 @@ function Composer({
               (look.value.enter || mod || e.altKey)
             ) {
               e.preventDefault();
-              if (!disabled && !selecting)
+              if (checking) return toast(msg(t, "agents.waitTarget"));
+              if (!disabled && !selecting && !missingBytes)
                 send((look.value.enter && mod) || e.altKey);
+              else if (draft.trim())
+                toast(msg(t, "pane.messageNotSentYourDraftWasKept"));
             }
           }}
         />
         <div className="row bar">
           <Tool
             icon="plus"
-            label={t("Attach or reference", "添加附件或引用")}
+            label={msg(t, "pane.attachOrReference")}
             onClick={menu("attach")}
           />
-          {project && (
+          {!provider && c && (
+            <span className="small">{printable(c.state.profile)}</span>
+          )}
+          {project && provider && (
             <ModelButtons
               trigger={openModels}
               {...{ user, project, model, provider, effort, selectedProfile }}
               select={select}
               existing={!!c}
+              thinkingSignal={
+                !live?.report
+                  ? undefined
+                  : live.has("thinking.text")
+                    ? "text"
+                    : live.has("thinking.status")
+                      ? "status"
+                      : "none"
+              }
+              allowed={(id, level, agent) =>
+                agent !== provider
+                  ? (live?.report?.composer?.handoffTargets?.includes(agent) ??
+                    !c)
+                  : !c ||
+                    availableModel(
+                      live?.report,
+                      c.state.native?.model ?? "",
+                      id,
+                      level,
+                    )
+              }
               restore={input.current}
             />
           )}
@@ -2609,7 +2948,7 @@ function Composer({
                   disabled={!c?.ready}
                   onClick={() => deliver("turn.steer")}
                 >
-                  {t("Steer", "引导")}
+                  {msg(t, "menucommands.steer")}
                 </button>
               )}
               {controls?.followUp && !restricted && (
@@ -2618,13 +2957,13 @@ function Composer({
                   disabled={!c?.ready}
                   onClick={() => deliver("turn.follow_up")}
                 >
-                  {t("Follow up", "补充")}
+                  {msg(t, "menucommands.followUp")}
                 </button>
               )}
               <Tool
                 icon="stop"
                 c="send stop"
-                label={t("Stop run", "停止运行")}
+                label={msg(t, "pane.stopRun")}
                 disabled={!c?.ready}
                 onClick={() => stop(active.turnId)}
               />
@@ -2636,6 +2975,7 @@ function Composer({
             data-hint={label}
             disabled={
               disabled ||
+              missingBytes ||
               !!selecting ||
               !draft.trim() ||
               permission === "view" ||
@@ -2650,15 +2990,15 @@ function Composer({
       </div>
       <div className="row meta">
         <button
-          aria-label={t("Branches and worktrees", "分支与工作树")}
+          aria-label={msg(t, "inspector.branchesAndWorktrees")}
           onClick={project ? menu("branches") : () => showPanel("trees")}
         >
           <Icon name="branch" />
-          <span className="cut">{branch ?? t("Workspace", "工作区")}</span>
+          <span className="cut">{branch ?? msg(t, "inspector.workspace")}</span>
           {down}
         </button>
         <button
-          aria-label={t("Session permissions", "会话权限")}
+          aria-label={msg(t, "pane.sessionPermissions")}
           onClick={menu("mode")}
         >
           <Icon name="shield" />
@@ -2667,21 +3007,38 @@ function Composer({
         </button>
         <button className="thinkPref" onClick={menu("thinking")}>
           <Icon name="spark" />
-          {t("Thinking display", "思考显示")}
+          {msg(t, "actions.thinkingDisplay")}
           {down}
         </button>
         {spacer}
         <button
           className="runDetails"
-          aria-label={t("Run details and context", "运行详情与上下文用量")}
+          aria-label={msg(t, "pane.runDetailsAndContext")}
+          title={[
+            msg(t, "displaypanel.speed") +
+              " · " +
+              (speed === undefined
+                ? msg(t, "pane.notReported")
+                : Number(speed.toFixed(2)) + " tok/s"),
+            msg(t, "displaypanel.contextUsed") +
+              " · " +
+              (percent == null
+                ? msg(t, "pane.notReported")
+                : Math.round(percent) + "%"),
+          ].join("\n")}
           onClick={() => showPanel("context")}
         >
+          {speed !== undefined && <i>{Number(speed.toFixed(2))} tok/s</i>}
           <span
             className="meter"
-            style={{ "--used": (percent ?? 0) + "%" } as React.CSSProperties}
+            style={
+              {
+                "--used": Math.max(0, Math.min(100, percent ?? 0)) + "%",
+              } as React.CSSProperties
+            }
           />
-          {percent == null ? (blank ? "0%" : "—") : Math.round(percent) + "%"}
-          <span className="detailText">{t("Run details", "运行详情")}</span>
+          {percent == null ? "—" : Math.round(percent) + "%"}
+          <span className="detailText">{msg(t, "inspector.runDetails")}</span>
         </button>
       </div>
       {open?.name === "branches" && project ? (
@@ -2698,14 +3055,14 @@ function Composer({
           <Popup
             title={
               open.name === "refs"
-                ? t("Review attachments and references", "核对附件与引用")
+                ? msg(t, "pane.reviewAttachmentsAndReferences")
                 : open.name === "caps"
-                  ? t("Session capabilities", "会话能力")
+                  ? msg(t, "pane.sessionCapabilities")
                   : open.name === "attach"
-                    ? t("Attach", "添加附件")
+                    ? msg(t, "pane.attach")
                     : open.name === "thinking"
-                      ? t("Thinking display", "思考显示")
-                      : t("Session permissions", "会话权限")
+                      ? msg(t, "actions.thinkingDisplay")
+                      : msg(t, "pane.sessionPermissions")
             }
             anchor={open.anchor}
             width={open.name === "mode" ? 336 : 286}
@@ -2715,16 +3072,16 @@ function Composer({
           >
             {open.name === "thinking" ? (
               <>
-                <Section>{t("Thinking display", "思考显示")}</Section>
+                <Section>{msg(t, "actions.thinkingDisplay")}</Section>
                 <ThinkingChoices />
               </>
             ) : open.name === "attach" ? (
               <>
                 <Option
                   icon="clock"
-                  label={t("This turn only", "仅本轮参数")}
-                  detail={t("Reset after sending", "发送后自动恢复")}
-                  disabled={!c?.state.native || !accepts || !project}
+                  label={msg(t, "pane.thisTurnOnly")}
+                  detail={msg(t, "pane.resetAfterSending")}
+                  disabled={!c?.state.native || !canTune || !project}
                   onClick={() => {
                     close();
                     only(true);
@@ -2732,7 +3089,7 @@ function Composer({
                 />
                 <Option
                   icon="list"
-                  label={t("Session capabilities and tools", "会话能力与工具")}
+                  label={msg(t, "pane.sessionCapabilitiesAndTools")}
                   onClick={() => {
                     filterCap("");
                     set({ ...open, name: "caps" });
@@ -2740,18 +3097,15 @@ function Composer({
                 />
                 <Option
                   icon="pass"
-                  label={t(
-                    "Review attachments and references",
-                    "核对附件与引用",
-                  )}
-                  detail={files.length + t(" items", " 项")}
+                  label={msg(t, "pane.reviewAttachmentsAndReferences")}
+                  detail={files.length + msg(t, "pane.items")}
                   onClick={() => set({ ...open, name: "refs" })}
                 />
                 <Option
                   icon="attach"
-                  label={t("Attach local files", "添加本机附件")}
-                  detail={t("Choose from this device", "从当前设备选择")}
-                  disabled={!accepts || provider === "claude"}
+                  label={msg(t, "pane.attachLocalFiles")}
+                  detail={msg(t, "pane.chooseFromThisDevice")}
+                  disabled={!deviceInput}
                   onClick={() => {
                     close();
                     device.current?.click();
@@ -2759,33 +3113,28 @@ function Composer({
                 />
                 <Option
                   icon="file"
-                  label={t("Reference a project file", "引用项目文件")}
-                  detail={t("Type @ to choose", "输入 @ 选择")}
+                  label={msg(t, "pane.referenceAProjectFile")}
+                  detail={msg(t, "pane.typeToChoose")}
                   disabled={!accepts}
                   onClick={() => suggest("@")}
                 />
                 <Option
                   icon="terminal"
-                  label={t("View commands", "查看命令")}
-                  detail={t("Type / to choose", "输入 / 选择")}
+                  label={msg(t, "pane.viewCommands")}
+                  detail={msg(t, "pane.typeToChoose2")}
                   onClick={() => suggest("/")}
                 />
               </>
             ) : open.name === "refs" ? (
               <>
-                <p>
-                  {t(
-                    "Check the files before sending. No files will be sent now.",
-                    "发送前核对文件。此处不会发送文件。",
-                  )}
-                </p>
+                <p>{msg(t, "pane.checkTheFilesBeforeSendingNoFiles")}</p>
                 <p className="small">
                   {location.origin} · {c?.state.native?.host ?? project?.name} ·{" "}
-                  {c?.state.sid ?? t("New session", "新会话")} ·{" "}
-                  {agentNames[provider]} · {model}
+                  {c?.state.sid ?? msg(t, "pane.newSession2")} ·{" "}
+                  {provider ? agentNames[provider] : c?.state.profile} · {model}
                 </p>
                 {!files.length && (
-                  <p className="mute">{t("No references", "暂无附件与引用")}</p>
+                  <p className="mute">{msg(t, "pane.noReferences")}</p>
                 )}
                 {files.map((file, i) => (
                   <div className="resultLine row" key={i}>
@@ -2802,26 +3151,26 @@ function Composer({
                       style={{ overflowWrap: "anywhere" }}
                     >
                       {"upload" in file
-                        ? t("Device", "本机") +
+                        ? msg(t, "pane.device2") +
                           " · " +
                           (file.upload === "unknown"
-                            ? t("Verify receipt", "待核实")
+                            ? msg(t, "pane.verifyReceipt")
                             : file.upload
-                              ? t("Uploaded", "已上传")
-                              : t("Not uploaded", "未上传"))
-                        : t("Project", "项目")}
+                              ? msg(t, "pane.uploaded")
+                              : msg(t, "pane.notUploaded"))
+                        : msg(t, "pane.project")}
                       {" · "}
                       {file.size} B · SHA-256 {file.sha256}
                       {"version" in file && (
                         <>
                           {" "}
-                          · {t("Version", "版本")} {file.version}
+                          · {msg(t, "pane.version")} {file.version}
                         </>
                       )}
                     </small>
                     <Tool
                       icon="x"
-                      label={t("Remove", "移除")}
+                      label={msg(t, "pane.remove")}
                       onClick={() => removeFile(i)}
                     />
                   </div>
@@ -2830,38 +3179,46 @@ function Composer({
             ) : open.name === "caps" ? (
               <>
                 <div className="row">
-                  <Glyph provider={provider} />
-                  <strong>{agentNames[provider]}</strong>
+                  {provider && <Glyph provider={provider} />}
+                  <strong>
+                    {provider ? agentNames[provider] : c?.state.profile}
+                  </strong>
                   <small>{model}</small>
                   {spacer}
                   {live?.report?.status === "ready" && (
                     <span className="row green small">
                       <i className="dot" />
-                      {t("Ready", "就绪")}
+                      {msg(t, "capabilities.ready")}
                     </span>
                   )}
                 </div>
                 <p className="info mt">
-                  {c?.state.profile ?? t("Default profile", "默认配置")} ·{" "}
+                  {c?.state.profile ?? msg(t, "pane.defaultProfile")} ·{" "}
                   {location.host} ·{" "}
-                  {live?.report?.state ?? t("Not connected", "尚未连接")}
+                  {live?.report?.state ?? msg(t, "pane.notConnected")}
                 </p>
                 <input
                   className="field"
                   id="findCap"
-                  placeholder={t(
-                    "Search capabilities, commands and tools",
-                    "搜索能力、命令和工具",
+                  placeholder={msg(
+                    t,
+                    "pane.searchCapabilitiesCommandsAndTools",
                   )}
-                  aria-label={t("Search capabilities", "搜索能力")}
+                  aria-label={msg(t, "pane.searchCapabilities")}
                   value={findCap}
                   onChange={(e) => filterCap(e.target.value)}
                 />
+                {live && (
+                  <>
+                    <Defaults live={live} />
+                    <button className="border small" onClick={live.refresh}>
+                      {msg(t, "menucommands.recheckCapabilities")}
+                    </button>
+                  </>
+                )}
                 <div id="matches">
                   {!!matched.length && (
-                    <Section>
-                      {t("Workspace shortcuts", "工作台快捷操作")}
-                    </Section>
+                    <Section>{msg(t, "pane.workspaceShortcuts")}</Section>
                   )}
                   {matched.map(([name, icon, label]) => (
                     <Option
@@ -2870,7 +3227,7 @@ function Composer({
                       detail={label}
                       icon={icon}
                       tail={more}
-                      disabled={name === "turn" && (!c || !accepts)}
+                      disabled={name === "turn" && (!c || !canTune)}
                       onClick={() => {
                         close();
                         void pick(name, true);
@@ -2878,9 +3235,7 @@ function Composer({
                     />
                   ))}
                   {!!features.length && (
-                    <Section>
-                      {t("Capabilities and tools", "能力说明与工具")}
-                    </Section>
+                    <Section>{msg(t, "pane.capabilitiesAndTools")}</Section>
                   )}
                   {features.map(({ name, label, note }, i) => (
                     <div className="pref" key={i}>
@@ -2896,10 +3251,7 @@ function Composer({
                   ))}
                   {!features.length && !matched.length && (
                     <p className="banner">
-                      {t(
-                        "No matches. Try another keyword.",
-                        "没有匹配项，请换个关键词。",
-                      )}
+                      {msg(t, "pane.noMatchesTryAnotherKeyword")}
                     </p>
                   )}
                 </div>
@@ -2910,31 +3262,28 @@ function Composer({
                     onClick={() => live?.refresh()}
                   >
                     <Icon name="retry" />
-                    {t("Recheck", "重新检查")}
+                    {msg(t, "actions.recheck")}
                   </button>
                   <button className="neutral" onClick={close}>
-                    {t("Done", "完成")}
+                    {msg(t, "pane.done")}
                   </button>
                 </div>
               </>
             ) : (
               <>
                 <Section>
-                  {t("Session permissions", "会话权限")} ·{" "}
+                  {msg(t, "pane.sessionPermissions")} ·{" "}
                   {c
                     ? (d.entries.find((e) => e.session.id === c.state.sid)
                         ?.title ?? c.state.sid)
-                    : t("New session", "新会话")}
+                    : msg(t, "pane.newSession2")}
                 </Section>
                 <Option
                   icon="shield"
                   active={!restricted && !granted}
                   tail={tick(!restricted && !granted)}
-                  label={t("Ask when needed", "需要时询问")}
-                  detail={t(
-                    "Ask for each operation requiring approval.",
-                    "遇到需审批的操作时逐次询问",
-                  )}
+                  label={msg(t, "pane.askWhenNeeded")}
+                  detail={msg(t, "pane.askForEachOperationRequiringApproval")}
                   onClick={() => {
                     close();
                     changePermission("ask");
@@ -2944,14 +3293,11 @@ function Composer({
                 />
                 <Option
                   icon="file"
-                  label={t("Read only", "只读")}
+                  label={msg(t, "inspector.readOnly")}
                   detail={
                     granted
-                      ? t("Revoke read access first", "请先撤销读取授权")
-                      : t(
-                          "View only in this tab. Pause sends and approvals.",
-                          "本标签页仅供查看，暂停发送和同意审批",
-                        )
+                      ? msg(t, "pane.revokeReadAccessFirst")
+                      : msg(t, "pane.viewOnlyInThisTabPauseSends")
                   }
                   active={permission === "view"}
                   tail={tick(permission === "view")}
@@ -2963,14 +3309,11 @@ function Composer({
                 />
                 <Option
                   icon="list"
-                  label={t("Plan", "规划模式")}
+                  label={msg(t, "pane.plan")}
                   detail={
                     planning
-                      ? t(
-                          "Request native planning for each message",
-                          "每轮请求原生规划模式",
-                        )
-                      : t("Unavailable for this agent", "此 Agent 暂不支持")
+                      ? msg(t, "pane.requestNativePlanningForEachMessage")
+                      : msg(t, "pane.unavailableForThisAgent")
                   }
                   active={permission === "plan"}
                   tail={tick(permission === "plan")}
@@ -2980,15 +3323,24 @@ function Composer({
                     close();
                   }}
                 />
+                {c && live?.report && (
+                  <p className="info">
+                    {msg(t, "pane.fullAccess")} ·{" "}
+                    {grants?.enabled && !grants.current
+                      ? msg(t, "pane.checkPermissions")
+                      : grants?.current?.enabled
+                        ? msg(t, "pane.grantScope")
+                        : msg(t, "pane.noGrantSupport")}
+                  </p>
+                )}
                 {grants?.enabled && (
                   <>
                     {granted && (
                       <Option
                         icon="x"
-                        label={t("Revoke this grant", "撤销这条授权")}
+                        label={msg(t, "pane.revokeThisGrant")}
                         detail={
-                          grants.current?.file ??
-                          t("Workspace reads", "工作区读取")
+                          grants.current?.file ?? msg(t, "pane.workspaceReads")
                         }
                         disabled={!grants.live}
                         onClick={() => {
@@ -3003,7 +3355,7 @@ function Composer({
                     {grants.failed || grants.uncertain ? (
                       <Option
                         icon="retry"
-                        label={t("Recheck permissions", "重新核对权限")}
+                        label={msg(t, "pane.recheckPermissions")}
                         onClick={() => {
                           close();
                           grants.retry();
@@ -3013,20 +3365,14 @@ function Composer({
                       <Option
                         icon="spark"
                         tail={tick(!!grants.current?.workspace)}
-                        label={t(
-                          "No approval for sandbox file reads",
-                          "无审批 · 沙箱文件读取",
-                        )}
+                        label={msg(t, "pane.noApprovalForSandboxFileReads")}
                         disabled={
                           restricted ||
                           !grants.current?.enabled ||
                           !grants.live ||
                           grants.current.workspace
                         }
-                        detail={t(
-                          "This Pi session and login only",
-                          "仅当前 Pi 会话及本次登录",
-                        )}
+                        detail={msg(t, "pane.thisSessionAndLoginOnly")}
                         onClick={() => {
                           close();
                           reviewGrant(grants.current);
@@ -3042,15 +3388,12 @@ function Composer({
       )}
       {grants?.uncertain && (
         <div className="banner">
-          {t(
-            "Approval outcome unknown. Recheck permissions.",
-            "授权结果未确认，请重新核对权限。",
-          )}
+          {msg(t, "pane.approvalOutcomeUnknownRecheckPermissions")}
         </div>
       )}
       {confirmGrant && (
         <Popup
-          title={t("Allow sandbox file reads", "允许沙箱文件读取")}
+          title={msg(t, "pane.allowSandboxFileReads")}
           close={() => reviewGrant(undefined)}
         >
           <p>
@@ -3058,14 +3401,11 @@ function Composer({
             {c?.state.native?.model}
           </p>
           <div className="banner">
-            {t(
-              "Future Pi reads in this login and session can share project data with the model. This replaces any previous path. Pending requests remain separate.",
-              "当前登录和会话中，后续 Pi 读取可能向模型发送项目数据。此授权会替换已有路径，待处理请求仍需单独决定。",
-            )}
+            {msg(t, "pane.futureReadsInThisLoginAndSession")}
           </div>
           <div className="actions">
             <button onClick={() => reviewGrant(undefined)}>
-              {t("Cancel", "取消")}
+              {msg(t, "actions.cancel")}
             </button>
             <button
               className="primary"
@@ -3075,7 +3415,7 @@ function Composer({
                 void grants?.change("workspace");
               }}
             >
-              {t("Allow for this session", "允许当前会话")}
+              {msg(t, "pane.allowForThisSession")}
             </button>
           </div>
         </Popup>
@@ -3083,11 +3423,11 @@ function Composer({
       {queued && (
         <Popup
           close={() => change(undefined)}
-          title={t("Edit queued message", "编辑排队消息")}
+          title={msg(t, "pane.editQueuedMessage")}
         >
           <textarea
             className="field"
-            aria-label={t("Replacement text", "替换全文")}
+            aria-label={msg(t, "pane.replacementText")}
             value={queued.text}
             onChange={(e) => change({ ...queued, text: e.target.value })}
           />
@@ -3111,7 +3451,7 @@ function Composer({
               change(undefined);
             }}
           >
-            {t("Save", "保存")}
+            {msg(t, "pane.save")}
           </button>
         </Popup>
       )}
@@ -3150,48 +3490,35 @@ function TurnSettings({
   const models =
     list?.value?.models.filter(
       (m) =>
-        m.id === target.model ||
-        target.provider === "codex" ||
-        (["rpi", "pi"].includes(target.provider) &&
-          m.id.split("/")[0] === target.model.split("/")[0] &&
-          live?.report?.turnCycle?.some((v) => v.id === m.id)),
+        (!live?.report && list?.value?.composer?.catalogModels) ||
+        availableModel(live?.report, target.model, m.id),
     ) ?? [];
   const selected = models.find((m) => m.id === name);
   const efforts =
     selected?.efforts.filter(
       (v) =>
-        name === target.model ||
-        target.provider === "codex" ||
-        live?.report?.turnCycle?.some(
-          (m) => m.id === name && m.efforts.includes(v),
-        ),
+        (!live?.report && list?.value?.composer?.catalogModels) ||
+        availableModel(live?.report, target.model, name, v),
     ) ?? [];
   const value = efforts.includes(strength) ? strength : efforts[0];
   return (
-    <Popup
-      title={t("This turn only", "仅本轮生效")}
-      close={close}
-      restore={restore}
-    >
+    <Popup title={msg(t, "pane.thisTurnOnly3")} close={close} restore={restore}>
       <p className="row">
         <Glyph provider={target.provider} tiny />
         {agentNames[target.provider]} ·{" "}
-        {t(
-          "Session settings resume after your next message.",
-          "下一条消息发送后，自动恢复会话设置。",
-        )}
+        {msg(t, "pane.sessionSettingsResumeAfterYourNextMessage")}
       </p>
       <div className="pref">
         <div className="grow">
-          <b>{t("Turn model", "本轮模型")}</b>
+          <b>{msg(t, "pane.turnModel")}</b>
           <p>
-            {t("Session default", "会话默认")} ·{" "}
+            {msg(t, "pane.sessionDefault")} ·{" "}
             {defaults?.modelForTurn ?? target.model}
           </p>
         </div>
         <select
           id="onceModel"
-          aria-label={t("Turn model", "本轮模型")}
+          aria-label={msg(t, "pane.turnModel")}
           aria-busy={!list}
           value={selected?.id ?? ""}
           onChange={(e) => {
@@ -3213,15 +3540,15 @@ function TurnSettings({
       </div>
       <div className="pref">
         <div className="grow">
-          <b>{t("Thinking level", "思考强度")}</b>
+          <b>{msg(t, "models.thinkingLevel")}</b>
           <p>
-            {t("Session default", "会话默认")} ·{" "}
+            {msg(t, "pane.sessionDefault")} ·{" "}
             {level(defaults?.effort ?? target.effort, t)}
           </p>
         </div>
         <select
           id="onceEffort"
-          aria-label={t("Turn thinking level", "本轮思考强度")}
+          aria-label={msg(t, "pane.turnThinkingLevel")}
           disabled={!value}
           value={value ?? ""}
           onChange={(e) => adjust(e.target.value)}
@@ -3234,13 +3561,11 @@ function TurnSettings({
         </select>
       </div>
       {list && !value && (
-        <p className="banner">
-          {t("Check model availability.", "请核对模型是否可用。")}
-        </p>
+        <p className="banner">{msg(t, "pane.checkModelAvailability")}</p>
       )}
       <div className="actions">
         <button onClick={() => apply()}>
-          {t("Restore defaults", "恢复默认")}
+          {msg(t, "pane.restoreDefaults")}
         </button>
         <button
           className="primary"
@@ -3253,7 +3578,7 @@ function TurnSettings({
             })
           }
         >
-          {t("Apply to next message", "应用到下一条")}
+          {msg(t, "pane.applyToNextMessage")}
         </button>
       </div>
     </Popup>

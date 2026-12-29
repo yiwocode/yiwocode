@@ -1,3 +1,4 @@
+import { msg } from "./i18n";
 import { patchStats } from "./lineReview";
 import { Icon, more } from "./Symbols";
 export type Anchor = {
@@ -25,12 +26,14 @@ export function ReplyChanges({
   activity,
   latest,
   reopen,
+  locate,
   href,
   t,
 }: {
   activity: Timeline["activity"];
   latest: string | undefined;
   href: string;
+  locate?: (turn: string, path: string) => void;
   reopen?: () => void;
   t: Copy;
 }) {
@@ -72,9 +75,9 @@ export function ReplyChanges({
   return (
     <div className="card">
       <div className="between">
-        <b>{paths.length + t(" files changed", " 个文件已更改")}</b>
+        <b>{paths.length + msg(t, "linereview.filesChanged")}</b>
         <button className="small" onClick={review}>
-          {t("View changes", "查看变更")}
+          {msg(t, "linereview.viewChanges")}
           {more}
         </button>
       </div>
@@ -82,7 +85,15 @@ export function ReplyChanges({
         const { added, removed, excerpt: preview } = patchStats(files[i]!);
         const excerpt = i === 0 ? preview.join("\n") : undefined;
         return (
-          <button className="file" title={excerpt} key={i} onClick={review}>
+          <button
+            className="file"
+            title={excerpt}
+            key={i}
+            onClick={() => {
+              locate?.(report.turnId!, path);
+              review();
+            }}
+          >
             {path.endsWith(".ts") ? (
               <span className="ts">TS</span>
             ) : (

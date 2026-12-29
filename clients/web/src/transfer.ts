@@ -1,3 +1,4 @@
+import { pathOf } from "./workspace";
 import {
   Failure,
   current,
@@ -25,19 +26,29 @@ export const blank: Draft = {
   first: "",
 };
 type Context = { user: Identity; room: Snapshot; signal: AbortSignal };
-function fields(draft: Draft) {
+export function validReferences(paths: string[]) {
+  try {
+    return (
+      paths.length <= 8 &&
+      new Set(paths).size === paths.length &&
+      paths.every((path) => !!path.trim() && pathOf(path) === path)
+    );
+  } catch {
+    return false;
+  }
+}
+export function fields(draft: Draft) {
   const { mode, first, summary, references, selection } = draft;
   const paths = references ? references.split("\n") : [];
   check(!first || first.trim());
   if (mode === "Summary")
-    check(
-      (!summary || summary.trim()) &&
-        paths.length <= 8 &&
-        paths.every((path) => path.trim()) &&
-        new Set(paths).size === paths.length,
-    );
+    check((!summary || summary.trim()) && validReferences(paths));
   if (mode === "Full")
-    check(selection.length > 0 && new Set(selection).size === selection.length);
+    check(
+      selection.length > 0 &&
+        selection.length <= 20 &&
+        new Set(selection).size === selection.length,
+    );
   return {
     mode,
     ...(first ? { firstMessage: first } : {}),
@@ -120,9 +131,7 @@ export async function reserve(
         ? {
             targetModel: target.model,
             targetEffort: target.effort,
-            ...(target.id === "rpi"
-              ? { targetProfileRevision: target.revision }
-              : {}),
+            targetProfileRevision: target.revision,
           }
         : {}),
       ...fields(draft),

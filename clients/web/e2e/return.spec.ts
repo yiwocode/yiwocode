@@ -92,6 +92,14 @@ for (const scenario of [
               return route.fulfill({ status: 404 });
             return json({
               ...report(binding, sid, revision),
+              composer: {
+                project: true,
+                device: true,
+                optionalReads: false,
+                plan: false,
+                catalogModels: false,
+                handoffTargets: ["claude"],
+              },
               ...(broken && {
                 capabilityCatalog: { mode: "native", features: {} },
               }),
@@ -129,6 +137,14 @@ for (const scenario of [
           route.fulfill({
             json: {
               provider: "claude",
+              composer: {
+                project: true,
+                device: false,
+                optionalReads: false,
+                plan: false,
+                catalogModels: false,
+                handoffEffort: "default",
+              },
               git: true,
               host: binding.host,
               root: binding.root,

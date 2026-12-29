@@ -102,10 +102,7 @@ export function useReviewTabs(
         position.tabs = {
           ...(position.tabs?.owner === owner && position.tabs),
           owner,
-          [route.mode]:
-            route.turn !== undefined
-              ? "#session/" + sid + "/review"
-              : destination,
+          [route.mode]: destination,
         };
       }
       refresh();
