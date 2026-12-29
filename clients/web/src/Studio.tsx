@@ -9,7 +9,7 @@ import type { ModelChoice } from "./Models";
 import { reviewRoute } from "./reviewRoute";
 import type { Pick, Selection } from "./turnInputs";
 import { Inbox } from "./Actions";
-import { changeSession } from "./history";
+import { changeSession, viewers } from "./history";
 import {
   Fragment,
   useMemo,
@@ -704,6 +704,12 @@ export function navButton(
   );
 }
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+function contextAnchor(e: React.MouseEvent<HTMLElement>): Anchor {
+  e.preventDefault();
+  return e.clientX || e.clientY
+    ? { left: e.clientX, top: e.clientY, bottom: e.clientY }
+    : e.currentTarget;
+}
 function Sidebar() {
   const {
     serverName,
@@ -801,13 +807,14 @@ function Sidebar() {
             const hidden = folded.includes(p.id);
             return (
               <section key={p.id} className="group" data-proj={p.id}>
-                <div className="row project">
+                <div
+                  className="row project"
+                  onContextMenu={(e) =>
+                    menu("project", contextAnchor(e), undefined, p)
+                  }
+                >
                   <button
                     className="grow"
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      menu("project", e.currentTarget, undefined, p);
-                    }}
                     onClick={() =>
                       set(
                         hidden
@@ -864,15 +871,14 @@ function Sidebar() {
                         <div
                           className={"thread" + (id === sid ? " selected" : "")}
                           data-thread={id}
+                          onContextMenu={(e) =>
+                            menu("session", contextAnchor(e), entry)
+                          }
                           key={id}
                         >
                           <button
                             className="entry"
                             data-hint={entry.title + " · " + activity(entry, t)}
-                            onContextMenu={(e) => {
-                              e.preventDefault();
-                              menu("session", e.currentTarget, entry);
-                            }}
                             onClick={(e) => jump(id, e.shiftKey)}
                           >
                             <span
@@ -1220,9 +1226,14 @@ function Overlays({
   }, [user, kind, catalog.sessions]);
   const [roots, paths] = useState(new Map<string, string>());
   useEffect(() => {
-    if (kind !== "projects" && kind !== "newProject") return;
+    if (kind !== "projects" && kind !== "newProject" && kind !== "project")
+      return;
     const abort = new AbortController();
-    const queue = catalog.projects.values();
+    const queue = (
+      kind === "project"
+        ? catalog.projects.filter((p) => p.id === project?.id)
+        : catalog.projects
+    ).values();
     async function load() {
       for (const p of queue) {
         if (abort.signal.aborted) return;
@@ -1237,7 +1248,17 @@ function Overlays({
     }
     void Promise.all([load(), load(), load()]);
     return () => abort.abort();
-  }, [catalog.projects, kind, user]);
+  }, [catalog.projects, kind, user, project?.id]);
+  function toggleTheme() {
+    const next = {
+      ...look.value,
+      theme: document.documentElement.classList.contains("dark")
+        ? "light"
+        : "dark",
+    };
+    if (!look.save(next)) look.choose(next);
+    close();
+  }
   function accessLabel(e: Entry) {
     return e.session.shared
       ? msg(t, "studio.sharedReadOnly2")
@@ -1318,7 +1339,9 @@ function Overlays({
   if (kind === "search" || kind === "split") {
     const split = kind === "split";
     const focused =
-      anchor?.closest<HTMLElement>("[data-pane]")?.dataset.pane ?? sid;
+      (anchor instanceof HTMLElement
+        ? anchor.closest<HTMLElement>("[data-pane]")?.dataset.pane
+        : undefined) ?? sid;
     const pane = d.actions.get(focused);
     const action = (icon: SymbolName, label: string, run: () => void) => ({
       icon,
@@ -1413,16 +1436,7 @@ function Overlays({
               msg(t, "studio.agentConfigurationAndDiscovery"),
             ),
             setting("shortcuts", "keyboard", msg(t, "settings.shortcuts")),
-            action("moon", msg(t, "studio.toggleTheme"), () => {
-              const next = {
-                ...look.value,
-                theme: document.documentElement.classList.contains("dark")
-                  ? "light"
-                  : "dark",
-              };
-              if (!look.save(next)) look.choose(next);
-              close();
-            }),
+            action("moon", msg(t, "studio.toggleTheme"), toggleTheme),
             ...(d.main && !d.settings
               ? [
                   action(
@@ -1602,8 +1616,15 @@ function Overlays({
       {kind === "account" && (
         <>
           <Section>
-            {user.username} · {d.serverName}
+            {msg(t, "studio.currentServer")} · {location.origin}
           </Section>
+          <Option
+            icon="monitor"
+            label={d.serverName}
+            detail={location.origin}
+            tail={tick(true)}
+            onClick={close}
+          />
           {returnOrigin() && (
             <Option
               icon="monitor"
@@ -1626,6 +1647,15 @@ function Overlays({
                 onClick={() => connect(item.url, t)}
               />
             ))}
+          {rule}
+          <Option
+            icon="settings"
+            label={msg(t, "studio.manageServers")}
+            onClick={() => {
+              close();
+              d.configure("servers");
+            }}
+          />
           <Option
             icon="user"
             label={msg(t, "settings.accountAndDevices")}
@@ -1634,6 +1664,12 @@ function Overlays({
               d.configure("account");
             }}
           />
+          <Option
+            icon="moon"
+            label={msg(t, "studio.toggleTheme")}
+            onClick={toggleTheme}
+          />
+          {rule}
           <Option
             icon="terminal"
             label={msg(t, "agents.setup")}
@@ -1648,14 +1684,6 @@ function Overlays({
             onClick={() => {
               void d.refresh();
               close();
-            }}
-          />
-          <Option
-            icon="monitor"
-            label={msg(t, "settings.servers")}
-            onClick={() => {
-              close();
-              d.configure("servers");
             }}
           />
           <Option
@@ -1693,7 +1721,7 @@ function Overlays({
       )}
       {kind === "project" && target && (
         <>
-          <Section>{target.name}</Section>
+          <Section>{roots.get(target.id) ?? target.name}</Section>
           <Option
             icon="edit"
             label={msg(t, "pane.newSession")}
@@ -1730,7 +1758,9 @@ function Overlays({
           />
         </>
       )}
-      {kind === "session" && active && <SessionMenu entry={active} />}
+      {kind === "session" && active && (
+        <SessionMenu key={active.session.id} entry={active} />
+      )}
     </Popup>
   );
 }
@@ -1739,6 +1769,19 @@ function SessionMenu({ entry }: { entry: Entry }) {
     { t, jump, sid, pins, pin, close } = d,
     id = entry.session.id;
   const [pending, wait] = useState(false);
+  const [readers, showReaders] = useState<number>();
+  useEffect(() => {
+    if (entry.session.shared) return;
+    const ctl = new AbortController();
+    void viewers(d.user, id, ctl.signal)
+      .then((list) => {
+        if (!ctl.signal.aborted) showReaders(list.members.length);
+      })
+      .catch(() => {
+        if (!ctl.signal.aborted) showReaders(undefined);
+      });
+    return () => ctl.abort();
+  }, [d.user, id, entry.session.shared]);
   const pinned = pins.includes(id);
   async function archive() {
     wait(true);
@@ -1821,7 +1864,14 @@ function SessionMenu({ entry }: { entry: Entry }) {
         <>
           <Option
             icon="user"
-            label={msg(t, "inspector.sharingAndPermissions")}
+            label={<span>{msg(t, "inspector.sharingAndPermissions")}</span>}
+            detail={
+              readers === undefined
+                ? msg(t, "studio.checkAccess")
+                : readers
+                  ? msg(t, "inspector.sharedWith", { count: readers })
+                  : msg(t, "studio.private")
+            }
             onClick={async () => {
               if (sid !== id) await jump(id);
               d.showPanel("sharing");

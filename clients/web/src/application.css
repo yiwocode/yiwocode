@@ -107,27 +107,12 @@ select {
 .projectProfiles {
   padding: 16px 0;
 }
-.agentHub h4 {
-  margin: 18px 0 10px;
-}
 .agentHub .option small {
   display: block;
 }
 .agentHub .option {
   width: 100%;
   text-align: start;
-}
-.agentGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
-  gap: 8px;
-  margin-block: 12px;
-}
-.agentGrid button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 44px;
 }
 .projectProfiles {
   border-top: 1px solid var(--line);
@@ -214,11 +199,10 @@ select {
 :where(.content, .settingsBody, .inside) .actions {
   flex-wrap: wrap;
 }
-:where(.menu, .content, .settingsBody) .option small {
+:where(.content, .settingsBody) .option small {
   line-height: 1.48;
   margin-top: 3px;
 }
-.menu .option,
 .thread .entry {
   border-radius: 9px;
 }
@@ -261,13 +245,6 @@ select {
 }
 .latestFragment {
   text-overflow: ellipsis;
-}
-.settingsBody .agentHub h4 {
-  line-height: 1.5;
-}
-.agentGrid button {
-  padding: 12px 14px;
-  border-radius: 12px;
 }
 .agentHub .option {
   padding: 11px 12px;
@@ -803,10 +780,6 @@ select {
   white-space: pre-line;
   line-height: 1.6;
   text-align: start;
-}
-.menu .signalHint {
-  padding: 6px 12px 9px;
-  line-height: 1.55;
 }
 .menu .optTitle {
   overflow-wrap: anywhere;

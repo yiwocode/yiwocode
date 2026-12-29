@@ -43,7 +43,7 @@ type Composition = {
 };
 
 type Saved = {
-  elapsed?: { turnId: string; seconds: number };
+  elapsed?: { turnId: string; seconds: number; durations?: (number | null)[] };
   records?: { turnId: string; inputs: TurnInputs; length: number }[];
 
   permission?: Permission | undefined;
@@ -228,6 +228,12 @@ function restore(raw: string, scope: string, room: Snapshot): Saved {
       saved.elapsed = {
         turnId: text(timing.turnId),
         seconds: sequence(timing.seconds),
+        ...(Array.isArray(timing.durations) &&
+          timing.durations.length <= 128 && {
+            durations: timing.durations.map((n) =>
+              n === null ? null : sequence(n),
+            ),
+          }),
       };
     } catch {
       // Optional timing is independent of the user's draft.

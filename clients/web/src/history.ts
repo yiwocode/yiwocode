@@ -103,8 +103,19 @@ export async function associate(
 export function validMember(value: string) {
   return /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 }
-export async function viewers(user: Identity, sid: string) {
-  const data = await request(sessionPath(sid) + "/members", user);
+export async function viewers(
+  user: Identity,
+  sid: string,
+  signal?: AbortSignal,
+) {
+  const data = await request(
+    sessionPath(sid) + "/members",
+    user,
+    undefined,
+    undefined,
+    undefined,
+    signal,
+  );
   const revision = sequence(data.aclRevision);
   const items = rows(data.items);
   check(revision > 0 && items.length <= 100);

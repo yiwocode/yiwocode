@@ -46,7 +46,11 @@ export function useConversation(
   const [working, pause] = useState(false);
   const [state, set] = useState(() => initial(room));
   const latest = useRef(state);
-  const thinking = useRef<{ turnId: string; start: number } | null>(null);
+  const thinking = useRef<{
+    turnId: string;
+    start: number;
+    block: number;
+  } | null>(null);
   const older = useRef(Infinity);
   const configurable = /^mock(-[a-z0-9]{1,24})?$/.test(state.profile);
   const [saved] = useState(() => drafts.open(room));
@@ -177,21 +181,34 @@ export function useConversation(
         const signal = view?.thinking;
         if (signal && (!next.active || next.active.turnId === signal.turnId)) {
           const start = thinking.current;
-          if (signal.status === "active" || signal.status === "receiving") {
-            if (start?.turnId !== signal.turnId)
-              thinking.current = {
-                turnId: signal.turnId,
-                start: performance.now(),
-              };
-          } else if (start?.turnId === signal.turnId) {
+          const block = (view?.phases?.length ?? 1) - 1;
+          const active =
+            signal.status === "active" || signal.status === "receiving";
+          if (
+            start?.turnId === signal.turnId &&
+            (!active || block !== start.block)
+          ) {
+            const prior = saved.data.elapsed;
+            const durations =
+              prior?.turnId === signal.turnId
+                ? [...(prior.durations ?? [prior.seconds])]
+                : [];
+            const seconds = Math.round(
+              (performance.now() - start.start) / 1000,
+            );
+            while (durations.length <= start.block) durations.push(null);
+            durations[start.block] = seconds;
             saved.save({
-              elapsed: {
-                turnId: signal.turnId,
-                seconds: Math.round((performance.now() - start.start) / 1000),
-              },
+              elapsed: { turnId: signal.turnId, seconds, durations },
             });
-            thinking.current = null;
           }
+          if (!active) thinking.current = null;
+          else if (start?.turnId !== signal.turnId || start.block !== block)
+            thinking.current = {
+              turnId: signal.turnId,
+              block,
+              start: performance.now(),
+            };
         }
         // Acknowledgement precedes native dispatch. Only a synchronized,
         // authorized refusal of this exact start can recover the text.

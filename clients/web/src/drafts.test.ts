@@ -229,6 +229,14 @@ test("scoped recovery retains versions and upload receipts without persisting de
     turnId: "first",
     seconds: 2,
   });
+  saved.save({
+    elapsed: { turnId: "first", seconds: 3, durations: [2, null, 3] },
+  });
+  expect(new Drafts(identity).open(room).data.elapsed?.durations).toEqual([
+    2,
+    null,
+    3,
+  ]);
   expect(
     new Drafts(identity).open({ ...room, bindingId: "different" }).data.elapsed,
   ).toBeUndefined();

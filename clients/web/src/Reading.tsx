@@ -235,12 +235,81 @@ function toolTitle(start: Run["start"], t: Copy) {
       return printable(start.detail || start.label);
   }
 }
-export function executionLog(runs: Run[], t: Copy, active: CurrentTurn) {
+// Only interpret escapes inside validated JSON. Preserve duplicate keys,
+// number lexemes and literal backslashes, even in the readable view.
+function jsonView(source: string) {
+  if (!/^[{["]/.test(source)) return;
+  try {
+    const parsed: unknown = JSON.parse(source);
+    if (typeof parsed === "string") return parsed.trim() ? parsed : source;
+  } catch {
+    return;
+  }
+  let view = "",
+    depth = 0,
+    prev = "";
+  for (const [token] of source.matchAll(
+    /"(?:\\.|[^"\\])*"|[{}[\],:]|[^\s{}[\],:"]+/gu,
+  )) {
+    const close = token === "}" || token === "]";
+    if (close) depth--;
+    const indent = "  ".repeat(depth);
+    if (prev === "{" || prev === "[" ? !close : close || prev === ",")
+      view += "\n" + indent;
+    if (token === "{" || token === "[") depth++;
+    if (token.startsWith('"')) {
+      view += token.replace(/\\(?:r\\n|.)/gu, (s) =>
+        s === "\\n" || s === "\\r\\n"
+          ? "\n" + indent + "  "
+          : s === "\\t"
+            ? "  "
+            : s,
+      );
+    } else view += token === ":" ? ": " : token;
+    if (depth > 32 || view.length > 512 * 1024) return;
+    prev = token;
+  }
+  return view;
+}
+export function readableOutput(value: string) {
+  if (value.length > 128 * 1024) return printable(value);
+  const text = value.replace(/\r\n/g, "\n");
+  const body = text.trim();
+  let view = jsonView(body);
+  if (view !== undefined) {
+    if (body.startsWith('"')) view = jsonView(view.trim()) ?? view;
+    return printable(view);
+  }
+  // Keep curl headers and other diagnostic lines verbatim.
+  const lines = text.split("\n");
+  if (lines.length > 1024) return printable(text);
+  let size = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    if (!/^[{[]/.test(line)) continue;
+    const formatted = jsonView(line);
+    if (formatted === undefined) {
+      const rest = jsonView(lines.slice(i).join("\n").trim());
+      if (rest !== undefined) lines.splice(i, lines.length - i, rest);
+      break;
+    }
+    lines[i] = formatted;
+    size += formatted.length;
+    if (size > 512 * 1024) return printable(text);
+  }
+  return printable(lines.join("\n"));
+}
+export function executionLog(
+  runs: Run[],
+  t: Copy,
+  active: CurrentTurn,
+  raw = false,
+) {
   return runs
     .map((run) =>
       [
         toolTitle(run.start, t),
-        printable(run.output),
+        raw || run.omitted ? printable(run.output) : readableOutput(run.output),
         run.omitted ? msg(t, "reading.outputBeyond2MiBOmitted") : "",
         toolStatus(run, t, active) +
           (run.finish?.detail
@@ -265,7 +334,10 @@ export function ToolResult({
 }) {
   const t = useText(),
     { start, finish, omitted } = run;
-  const output = useMemo(() => printable(run.output), [run.output]);
+  const output = useMemo(
+    () => (omitted ? printable(run.output) : readableOutput(run.output)),
+    [run.output, omitted],
+  );
   const status = toolStatus(run, t, active);
   return (
     <details
@@ -315,7 +387,7 @@ export function ToolResult({
           <Tool
             icon="copy"
             label={msg(t, "reading.copyOutput")}
-            onClick={() => copyText(output, t)}
+            onClick={() => copyText(printable(run.output), t)}
           />
         </div>
       ) : (

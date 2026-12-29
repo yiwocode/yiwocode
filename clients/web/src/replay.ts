@@ -34,6 +34,7 @@ export type Timeline = Snapshot & {
     length: number;
     source: string;
     fragment: string;
+    deltaEnds?: number[];
     permissionDenied?: boolean;
     rateLimited?: boolean;
     contextOverflow?: boolean;
@@ -343,10 +344,20 @@ function appendActivity(
     };
     return;
   }
-  if (prior.length && entry.length) {
+  // A later thinking snapshot can place a block between two adjacent
+  // deltas, including within one message. Retain offsets, not extra text.
+  const ends = prior.deltaEnds ?? [prior.length];
+  const incoming = entry.deltaEnds ?? [entry.length];
+  if (
+    prior.length &&
+    entry.length &&
+    ends.length + incoming.length <= 128 &&
+    prior.seq + ends.length === entry.seq
+  ) {
     items[items.length - 1] = {
       ...prior,
       length: prior.length + entry.length,
+      deltaEnds: [...ends, ...incoming.map((end) => prior.length + end)],
       fragment: prior.fragment + entry.fragment,
     };
   } else items.push(entry);
@@ -570,7 +581,13 @@ async function pollSnapshot(user: Identity, sid: string) {
     next,
     display: next.archived
       ? undefined
-      : parseDisplay(data.display, sid, next.bindingId, next.through),
+      : parseDisplay(
+          data.display,
+          sid,
+          next.bindingId,
+          next.through,
+          data.thinkingBlocks,
+        ),
   };
 }
 export async function advance(

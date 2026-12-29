@@ -12,12 +12,29 @@ test("recover one lost upload, verify shared visibility after dispatch refusal a
   try {
     await access(page, "member", origin);
     await page.locator(".thread .entry").first().click();
-    await page.locator(".thread").first().hover();
-    await page.locator(".thread .ic").first().click();
+    async function audience(expected: string, close = true) {
+      await page.locator(".thread .entry").first().click({ button: "right" });
+      const menu = page.locator(".menu");
+      await expect(menu.getByText(expected, { exact: true })).toBeVisible();
+      if (close) await page.keyboard.press("Escape");
+    }
+    await audience("Private session", false);
     await page.getByText("Sharing and permissions", { exact: true }).click();
     await page.getByPlaceholder("Member ID").fill("first");
     await button(page, "Share read-only").click();
     await button(page, "Confirm sharing").click();
+    await expect(button(page, "Revoke")).toBeVisible();
+    await audience("Shared · Members with access · 1");
+    let refused = false;
+    await page.route("**/sessions/*/members", (r) => {
+      refused = true;
+      return r.fulfill({ status: 403 });
+    });
+    await audience("Check who has access", false);
+    await expect.poll(() => refused).toBe(true);
+    await expect(page.locator(".menu")).not.toContainText("Private session");
+    await page.keyboard.press("Escape");
+    await page.unroute("**/sessions/*/members");
     await expect(button(page, "Revoke")).toBeVisible();
     await access(reader, "admin", origin);
     await reader.locator(".thread .entry").first().click();
@@ -100,6 +117,7 @@ test("recover one lost upload, verify shared visibility after dispatch refusal a
     await button(page, "Confirm revocation").click();
     await expect(button(page, "Revoke")).toHaveCount(0);
     expect(await read(reader)).toBe(404);
+    await audience("Private session");
     expect(await read(page)).toBe(sample);
     await page.locator(".chips button").click();
     await expect(page.locator(".chips button")).toHaveCount(0);

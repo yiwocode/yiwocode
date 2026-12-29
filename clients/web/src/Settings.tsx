@@ -504,7 +504,7 @@ function Agents() {
   );
 }
 function Defaults({ project }: { project: Target }) {
-  const { user, t, starts, serverName, start } = useStudio(),
+  const { user, t, starts, start } = useStudio(),
     look = useLook(),
     pref = look.value.preferred;
   const current =
@@ -614,21 +614,31 @@ function Defaults({ project }: { project: Target }) {
           </Pref>
         </>
       )}
-      <div className="between">
-        <h3>{msg(t, "actions.connectionProfiles")}</h3>
-        {native?.canManage && native.profileSlots && (
-          <button className="border" onClick={addProfile} disabled={!model}>
-            <Icon name="plus" />
-            {msg(t, "settings.newProfile")}
-          </button>
+      {native &&
+        (native.profiles.length > 0 ||
+          (native.canManage && native.profileSlots)) && (
+          <>
+            <div className="between">
+              <h3>{msg(t, "actions.connectionProfiles")}</h3>
+              {native.canManage && native.profileSlots && (
+                <button
+                  className="border"
+                  onClick={addProfile}
+                  disabled={!model}
+                >
+                  <Icon name="plus" />
+                  {msg(t, "settings.newProfile")}
+                </button>
+              )}
+            </div>
+            <p className="info">
+              {msg(
+                t,
+                "settings.keepModelConfigurationsForSeparateSessionsCredentials",
+              )}
+            </p>
+          </>
         )}
-      </div>
-      <p className="info">
-        {msg(
-          t,
-          "settings.keepModelConfigurationsForSeparateSessionsCredentials",
-        )}
-      </p>
       {native?.profiles.map((p) => (
         <Pref
           key={p.slot}
@@ -680,23 +690,6 @@ function Defaults({ project }: { project: Target }) {
           }}
         />
       )}
-      <h3>
-        {serverName}
-        {msg(t, "settings.agents")}
-      </h3>
-      {providers.map((provider) => (
-        <HostAgent
-          key={provider}
-          provider={provider}
-          project={project}
-          current={current}
-          activate={(id, effort) => {
-            requestDefault(undefined);
-            choose(provider);
-            apply({ agent: provider, id, effort });
-          }}
-        />
-      ))}
     </>
   );
 }
@@ -850,59 +843,6 @@ function ProfileEditor({
         </div>
       )}
     </Popup>
-  );
-}
-function HostAgent({
-  provider,
-  project,
-  current,
-  activate,
-}: {
-  provider: Provider;
-  project: Target;
-  current: string;
-  activate: (id: string, effort: string) => void;
-}) {
-  const { t, user } = useStudio();
-  const [retry, setRetry] = useState(0);
-  const result = useLoad(
-    (signal) => discover(user, project, signal, provider),
-    project.id + provider + retry,
-  );
-  const data = result?.value,
-    model = data?.status === "ready" ? data.models[0] : undefined;
-  return (
-    <Pref
-      name={agentNames[provider]}
-      help={
-        !result
-          ? "…"
-          : model
-            ? data!.models.map((m) => m.id).join(" · ")
-            : reason(data?.status, t, agentNames[provider])
-      }
-    >
-      {model ? (
-        provider === current ? (
-          <span className="green">{msg(t, "settings.default")}</span>
-        ) : (
-          <button
-            className="border"
-            onClick={() => activate(model.id, model.defaultEffort)}
-          >
-            {msg(t, "settings.setDefault")}
-          </button>
-        )
-      ) : (
-        <button
-          className="border"
-          disabled={!result}
-          onClick={() => setRetry(retry + 1)}
-        >
-          {msg(t, "actions.recheck")}
-        </button>
-      )}
-    </Pref>
   );
 }
 function Servers() {

@@ -298,3 +298,47 @@ test("host access warnings survive command and tool classification", () => {
   expect(hostAccess("Pi · read\nHost access · extension")).toBe(true);
   expect(hostAccess("RPi · read\n{}")).toBe(false);
 });
+
+test("ordered thinking is scoped to the matching aggregate and its event cursor", () => {
+  const turnId = "a".repeat(32);
+  const thinking = {
+    turnId,
+    revision: 7,
+    status: "receiving",
+    limited: false,
+    text: "检查中\nnext",
+  };
+  const parts = [
+    { offset: 0, afterSeq: 4 },
+    { offset: 9, afterSeq: 16 },
+  ];
+  const read = (change: object) =>
+    parseDisplay({ ...frame, thinking }, "s", "b", 42, {
+      turnId,
+      revision: 7,
+      parts,
+      ...change,
+    });
+  expect(read({})?.phases).toMatchObject([
+    { afterSeq: 4, thought: { status: "ended", text: "检查中" } },
+    { afterSeq: 16, thought: { status: "receiving", text: "next" } },
+  ]);
+  expect(parse({ thinking })?.thinking?.text).toBe(thinking.text);
+  for (const bad of [
+    { turnId: "b".repeat(32) },
+    { revision: 6 },
+    { parts: [] },
+    { parts: Array(129).fill(parts[0]) },
+    ...[
+      { offset: 0 },
+      { offset: 8 },
+      { offset: 10 },
+      { afterSeq: 1 },
+      { afterSeq: 43 },
+    ].map((v) => ({ parts: [parts[0], { ...parts[1], ...v }] })),
+  ])
+    expect(read(bad)).toBeUndefined();
+  expect(
+    parseDisplay(frame, "s", "b", 42, { turnId, revision: 7, parts }),
+  ).toBeUndefined();
+});

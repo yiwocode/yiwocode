@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import { translator, languages } from "./i18n";
-import { Answer, ToolResult, executionLog } from "./Reading";
+import { Answer, ToolResult, executionLog, readableOutput } from "./Reading";
 
 function render(value: string) {
   return renderToStaticMarkup(createElement(Answer, { value }));
@@ -74,4 +74,27 @@ test("the transcript and execution panel distinguish approval from execution", (
       active,
     ),
   ).toContain("Exit code 0");
+});
+
+test("render JSON logs with indentation and line breaks without changing scalar identities", () => {
+  const json = String.raw`{"id":9007199254740993,"id":23,"stdout":"a\r\nb","file":"C:\\new","array":[false,null]}`;
+  const formatted = readableOutput(json);
+  expect(formatted).toContain('  "id": 9007199254740993,\n  "id": 23');
+  expect(formatted).toContain('"stdout": "a\n    b"');
+  expect(formatted).toContain(String.raw`"file": "C:\\new"`);
+  expect(readableOutput(JSON.stringify(json))).toBe(formatted);
+  expect(readableOutput("HTTP/2 200\r\n\r\n" + json + "\n{}")).toBe(
+    "HTTP/2 200\n\n" + formatted + "\n{}",
+  );
+  expect(readableOutput(JSON.stringify("a\nb"))).toBe("a\nb");
+  expect(readableOutput(JSON.stringify("hello\u202eworld"))).toBe(
+    "hello\\u202eworld",
+  );
+  for (const raw of [
+    String.raw`C:\new\file`,
+    '{"a":',
+    "[".repeat(40) + "]".repeat(40),
+    JSON.stringify({ long: "x".repeat(131072) }),
+  ])
+    expect(readableOutput(raw)).toBe(raw);
 });

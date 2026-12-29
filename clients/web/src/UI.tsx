@@ -103,7 +103,8 @@ export function Section({ children }: { children: ReactNode }) {
 export const rule = <div className="rule" />;
 export const tick = (selected: boolean) =>
   selected ? <Icon name="check" c="accent" /> : null;
-export type Anchor = HTMLElement | null;
+export type Anchor =
+  HTMLElement | Pick<DOMRect, "left" | "top" | "bottom"> | null;
 export function Popup({
   title,
   close,
@@ -141,11 +142,14 @@ export function Popup({
     function position() {
       node.style.cssText = "";
       if (kind !== "menu") return;
-      const r = anchor?.getBoundingClientRect() ?? {
-        top: 80,
-        left: 60,
-        bottom: 80,
-      };
+      const r =
+        anchor instanceof HTMLElement
+          ? anchor.getBoundingClientRect()
+          : (anchor ?? {
+              top: 80,
+              left: 60,
+              bottom: 80,
+            });
       if (innerWidth <= 650) {
         node.style.left = "8px";
         node.style.bottom = "8px";

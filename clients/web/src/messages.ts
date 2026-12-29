@@ -152,7 +152,11 @@ function bodies(messages: Message[], activity: Stream[]) {
 
 // Split text only around visible activity. A cancellation or the start of
 // the first available page in the middle of a line is not a new answer.
-export function transcript(messages: Message[], activity: Stream[]) {
+export function transcript(
+  messages: Message[],
+  activity: Stream[],
+  phases?: readonly { afterSeq: number }[],
+) {
   const remaining = bodies(messages, activity);
   const rows: Row[] = [];
   function prepend(message: Message, seq: number, timestamp: string) {
@@ -161,7 +165,8 @@ export function transcript(messages: Message[], activity: Stream[]) {
     if (
       prior &&
       "message" in prior &&
-      prior.message.itemId === message.itemId
+      prior.message.itemId === message.itemId &&
+      !phases?.some((b) => seq <= b.afterSeq && b.afterSeq < prior.seq)
     ) {
       prior.message = { ...message, text: message.text + prior.message.text };
       prior.seq = seq;
@@ -177,7 +182,19 @@ export function transcript(messages: Message[], activity: Stream[]) {
     }
     const item = remaining.get(itemId);
     if (!item || item.turnId !== event.turnId) continue;
-    prepend({ ...item, text: item.text.slice(-length) }, seq, timestamp);
+    const chunk = item.text.slice(-length);
+    let end = chunk.length;
+    if (event.deltaEnds && phases) {
+      for (let i = phases.length - 1; i >= 0; i--) {
+        const after = phases[i]!.afterSeq;
+        if (after < seq) break;
+        const cut = event.deltaEnds[after - seq];
+        if (cut === undefined || cut >= end) continue;
+        prepend({ ...item, text: chunk.slice(cut, end) }, after + 1, timestamp);
+        end = cut;
+      }
+    }
+    prepend({ ...item, text: chunk.slice(0, end) }, seq, timestamp);
     remaining.set(itemId, { ...item, text: item.text.slice(0, -length) });
   }
   for (const message of [...remaining.values()].reverse())

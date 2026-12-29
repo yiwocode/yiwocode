@@ -72,87 +72,9 @@ export function level(effort: string, t: Copy) {
       return effort;
   }
 }
-function StreamPreview() {
-  const t = useText(),
-    {
-      value: { thinking },
-    } = useLook();
-  const [step, advance] = useState(0);
-  const [expanded, expand] = useState<boolean>();
-  useEffect(() => {
-    if (step === 0 || step >= 4) return;
-    const id = window.setTimeout(() => {
-      if (step === 3) expand(false);
-      advance(step + 1);
-    }, 1000);
-    return () => window.clearTimeout(id);
-  }, [step]);
-  const settled = step === 4,
-    status = thinking === "status";
-  const open = expanded ?? thinking === "fixed";
-  const lines = [
-    msg(t, "models.previewFirst"),
-    msg(t, "models.previewSecond"),
-    msg(t, "models.previewThird"),
-  ].slice(0, step);
-  return (
-    <>
-      <Option
-        icon="spark"
-        label={msg(t, "models.previewLabel")}
-        detail={msg(t, "models.previewHelp")}
-        onClick={() => {
-          advance(1);
-          expand(undefined);
-        }}
-      />
-      {step > 0 && (
-        <div className="previewWell small">
-          <div className={settled ? "stream settled" : "stream"}>
-            {status ? (
-              !settled && <div role="status">{msg(t, "actions.thinking")}</div>
-            ) : (
-              <>
-                <div className="row flowHead">
-                  <button
-                    className="peek"
-                    aria-expanded={open}
-                    onClick={() => expand(!open)}
-                  >
-                    <i className="signal" />
-                    <span className="flowState">
-                      {msg(t, settled ? "actions.thought" : "actions.thinking")}
-                    </span>
-                    {open ? down : <Icon name="right" />}
-                    {!open && !settled && (
-                      <span className="latestFragment">{lines.at(-1)}</span>
-                    )}
-                  </button>
-                </div>
-                {open && <div className="flowBody">{lines.join("\n")}</div>}
-              </>
-            )}
-          </div>
-          {settled && (
-            <span role="status">{msg(t, "models.previewReply")}</span>
-          )}
-        </div>
-      )}
-    </>
-  );
-}
-export function ThinkingMenu({
-  agent,
-  signal,
-  close,
-}: {
-  agent?: string | undefined;
-  signal?: ModelProps["thinkingSignal"];
-  close: () => void;
-}) {
+export function ThinkingMenu({ close }: { close: () => void }) {
   const look = useLook(),
-    t = useText(),
-    d = useStudio();
+    t = useText();
   const options = [
     ["compact", "list", "actions.compact", "models.compactHint"],
     ["fixed", "panel", "actions.full", "models.fixedHint"],
@@ -175,29 +97,6 @@ export function ThinkingMenu({
           }}
         />
       ))}
-      {rule}
-      <div className="small mute signalHint">
-        {agent && agent + " · "}
-        {msg(
-          t,
-          signal === "text"
-            ? "models.thoughtText"
-            : signal === "status"
-              ? "models.thoughtStatus"
-              : signal === "none"
-                ? "models.thoughtNone"
-                : "models.thinkingSignalsDependOnTheLiveSession",
-        )}
-      </div>
-      <StreamPreview />
-      <Option
-        icon="settings"
-        label={msg(t, "models.displaySettings")}
-        onClick={() => {
-          close();
-          d.configure("appearance");
-        }}
-      />
     </>
   );
 }

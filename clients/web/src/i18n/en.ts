@@ -1,14 +1,7 @@
 export const en = {
-  "models.previewLabel": "Preview live thinking",
-  "models.previewHelp": "Local example only · No request sent",
-  "models.previewFirst": "Read the sample price.",
-  "models.previewSecond": "Count the three items.",
-  "models.previewThird": "Multiply the price by three.",
-  "models.previewReply": "Example answer · 3 × 8 = 24",
   "models.compactHint": "Preview the latest line. Click to expand.",
   "models.fixedHint": "Expand live and follow new lines.",
   "models.statusHint": "Show activity until thinking ends.",
-  "models.displaySettings": "Appearance and display",
   "pane.grantedNow": "Allowed in this session",
   "pane.openApproval": "Review pending request",
   "pane.stillPending": "Changing modes leaves pending requests open.",
@@ -850,6 +843,12 @@ export const en = {
   "reading.running": "Running",
   "reading.exitCode": "Exit code ",
   "reading.outputBeyond2MiBOmitted": "Output beyond 2 MiB omitted",
+  "reading.original": "Show original",
+  "reading.formatted": "Format",
+  "reading.copyOriginal": "Copy original output",
+  "studio.currentServer": "Current server",
+  "studio.checkAccess": "Check who has access",
+  "studio.private": "Private session",
   "reading.copyOutput": "Copy output",
   "reading.yes": "Yes",
   "reading.no": "No",
@@ -968,7 +967,6 @@ export const en = {
   "settings.recheckThisProfileBeforeUse": "Recheck this profile before use.",
   "settings.finishTheDraftInThisProjectBefore":
     "Finish the draft in this project before starting with another profile.",
-  "settings.agents": " agents",
   "settings.agentProfile": "Agent profile",
   "settings.profileName": "Profile name",
   "settings.checkProfile": "Check profile",
@@ -1907,7 +1905,6 @@ export const en = {
   "agents.makeDefault": "Use by default",
   "agents.saved":
     "New sessions will use {agent}. Existing chats and drafts keep their targets.",
-  "agents.available": "Other agents",
   "agents.project": "Project models and profiles",
   "agents.release": "Remove from my list",
   "agents.notice":

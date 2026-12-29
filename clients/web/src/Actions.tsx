@@ -385,17 +385,18 @@ export function Handoff({
     </Popup>
   );
 }
-export function Thinking({ c }: { c: Conversation }) {
+export function Thinking({
+  data,
+  elapsed,
+}: {
+  data: import("./display").Thought;
+  elapsed?: number | undefined;
+}) {
   const {
       value: { thinking: mode },
     } = useLook(),
     t = useText();
-  const data = c.display?.thinking;
-  const settled = data?.status === "ended" || data?.status === "idle";
-  const elapsed =
-    data && c.saved.data.elapsed?.turnId === data.turnId
-      ? c.saved.data.elapsed.seconds
-      : undefined;
+  const settled = data.status === "ended" || data.status === "idle";
   const [open, toggle] = useState(mode === "fixed"),
     [paused, pause] = useState(false),
     [menu, set] = useState<HTMLElement>();
@@ -409,12 +410,7 @@ export function Thinking({ c }: { c: Conversation }) {
     if (!paused && log.current)
       log.current.scrollTop = log.current.scrollHeight;
   }, [text, paused, open]);
-  if (
-    !data ||
-    (c.state.active && data.turnId !== c.state.active.turnId) ||
-    (settled && !text)
-  )
-    return null;
+  if (settled && !text) return null;
   const heading = (
     <>
       <i className="signal" />
@@ -509,14 +505,7 @@ export function Thinking({ c }: { c: Conversation }) {
           anchor={menu}
           close={() => set(undefined)}
         >
-          <ThinkingMenu
-            agent={
-              (c.state.native && agentNames[c.state.native.provider]) ||
-              undefined
-            }
-            signal={data.text ? "text" : "status"}
-            close={() => set(undefined)}
-          />
+          <ThinkingMenu close={() => set(undefined)} />
         </Popup>
       )}
     </div>
