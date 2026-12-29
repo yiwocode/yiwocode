@@ -1714,3 +1714,21 @@ async fn grok_forks_preserve_history_and_detect_schema_drift() -> sqlx::Result<(
     assert!(super::check_identity_schema(&mut db).await.is_err());
     db.close().await
 }
+
+#[tokio::test]
+async fn action_grants_start_empty_and_preserve_previous_database() -> sqlx::Result<()> {
+    let fixture = Fixture::new("action-grants");
+    fixture.run(&super::PLAN[..66]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let data = fixture.0.join("data");
+    assert!(before == fs::read(data.join("yiwocode.v66.recovery")).unwrap());
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM optional_actions),(SELECT count(*) FROM action_grants),(SELECT count(*) FROM action_attempts)").fetch_one(&mut db).await?;
+    assert_eq!(counts, (0, 0, 0));
+    db.execute("DROP TRIGGER action_grants_update").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await
+}

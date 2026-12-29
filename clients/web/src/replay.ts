@@ -13,6 +13,7 @@ import {
 
 type Data = Record<string, unknown>;
 export type Activity = {
+  binding?: string;
   source?: string;
   turnModel?: string | undefined;
   seq: number;
@@ -81,6 +82,7 @@ function frame(item: Data, sid: string) {
       type,
       payload,
       actor: "",
+      turnModel: undefined,
       requestId: "",
       turnId: "",
       itemId: "",
@@ -183,6 +185,10 @@ function frame(item: Data, sid: string) {
     detail,
     payload,
     actor,
+    ...(type === "turn.completed" &&
+      record(item.attribution).execution !== undefined && {
+        binding: text(record(record(item.attribution).execution).bindingId),
+      }),
     turnModel: turnModel(item.attribution),
     requestId,
     turnId,
@@ -393,6 +399,7 @@ export function applyPage(
       seq: last,
       ...(event.type === "turn.completed" && {
         source: event.actor,
+        ...("binding" in event && event.binding && { binding: event.binding }),
         ...("usage" in event && event.usage?.length && { usage: event.usage }),
       }),
       turnModel: event.turnModel,
@@ -598,6 +605,7 @@ export async function advance(
     }
     // An empty events response alone cannot prove execution visibility.
     const { next: visible, display } = await pollSnapshot(user, state.sid);
+    const byId = new Map(next.messages.map((m) => [m.itemId, m]));
     if (visible.epoch !== next.epoch)
       return { next: initial(visible), display };
     check(visible.through >= next.through);
@@ -608,13 +616,12 @@ export async function advance(
       visible.profile !== next.profile ||
       visible.profileRevision !== next.profileRevision ||
       JSON.stringify(visible.native) !== JSON.stringify(next.native) ||
-      visible.messages.some((m) =>
-        next.messages.some(
-          (old) =>
-            old.itemId === m.itemId &&
-            (old.source !== m.source || old.turnModel !== m.turnModel),
-        ),
-      ) ||
+      visible.messages.some((m) => {
+        const old = byId.get(m.itemId);
+        return (
+          old && (old.source !== m.source || old.turnModel !== m.turnModel)
+        );
+      }) ||
       (visible.active &&
         next.active &&
         visible.active.turnId === next.active.turnId &&
@@ -623,6 +630,16 @@ export async function advance(
     )
       return { next: initial(visible), display };
     // Archive transitions advance the revision without a new message.
+    // Preserve timeline identity when only the authorized display changed.
+    if (
+      next === state &&
+      visible.through === next.through &&
+      visible.revision === next.revision &&
+      visible.archived === next.archived &&
+      JSON.stringify([visible.active, visible.controls, visible.handoff]) ===
+        JSON.stringify([next.active, next.controls, next.handoff])
+    )
+      return { display, next };
     if (visible.through === next.through && visible.revision >= next.revision)
       return {
         display,

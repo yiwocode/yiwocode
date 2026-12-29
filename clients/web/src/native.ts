@@ -133,6 +133,7 @@ export function parseComposer(raw: unknown) {
     catalogModels,
     profileSlots,
     optionalReads,
+    sessionApprovals: record(raw).sessionApprovals === true,
     plan,
     bang,
     syntax,

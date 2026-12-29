@@ -2272,3 +2272,74 @@ test("a lost grant change is unconfirmed until an explicit read and is never res
     await expect(mode).toContainText("需要时询问");
     expect([reads, changes]).toEqual([2, 1]);
   }));
+
+test("optional approvals follow the server offer, explicit confirmation and revocation", async ({
+  page,
+}) => {
+  await run(page, async () => {
+    const s = sessions[0]!;
+    const binding = {
+      ...s,
+      provider: "codex",
+      bindingId: "binding" + s.id,
+      effort: "low",
+    };
+    await page.route("**/capabilities*", (r) =>
+      r.fulfill({
+        json: {
+          ...report(binding, s.id, 1),
+          composer: {
+            ...native.composer,
+            optionalReads: false,
+            sessionApprovals: true,
+          },
+        },
+      }),
+    );
+    const modes: string[] = [];
+    await page.route("**/read-grants", (r) => {
+      if (r.request().method() === "PUT")
+        modes.push(r.request().postDataJSON().mode);
+      return r.fulfill({
+        json: {
+          sessionId: s.id,
+          bindingId: binding.bindingId,
+          revision: 1,
+          acl: 1,
+          policy: 1,
+          project: 1,
+          version: modes.length,
+          enabled: false,
+          workspace: false,
+          pending: null,
+          file: null,
+          actions: true,
+          automatic: modes.at(-1) === "automatic",
+          optional: null,
+          action: null,
+        },
+      });
+    });
+    await page.locator(".thread .entry").first().click();
+    const mode = page.locator(".meta [data-act=mode]");
+    await expect(mode).toContainText("需要时询问");
+    const enter = async () => {
+      await mode.click();
+      await page.locator(".menu .option").filter({ hasText: "无审批" }).click();
+      await expect(page.locator(".modal")).toContainText("原生强制确认");
+    };
+    await enter();
+    await page.keyboard.press("Escape");
+    expect(modes).toEqual([]);
+    await enter();
+    await page.getByRole("button", { name: "开启无审批", exact: true }).click();
+    await expect(mode).toContainText("无审批");
+    await mode.click();
+    await page
+      .locator(".menu .option")
+      .filter({ hasText: "撤销这条授权" })
+      .click();
+    await expect(mode).toContainText("需要时询问");
+    expect(modes).toEqual(["automatic", "ask"]);
+  });
+});

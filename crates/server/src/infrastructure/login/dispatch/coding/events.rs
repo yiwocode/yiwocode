@@ -247,7 +247,12 @@ impl Running {
                 self.decision = Some((key, false));
                 return Ok(Some(false));
             }
-            Event::Approval { key, detail, allow } => {
+            Event::Approval {
+                key,
+                detail,
+                allow,
+                optional,
+            } => {
                 if self.stopping.is_some() {
                     return Ok(Some(false));
                 }
@@ -262,6 +267,20 @@ impl Running {
                     .approval_deadline(now);
                 sqlx::query("INSERT INTO coding_approvals(request_id,detail,allow_once,expires_at) VALUES(?,?,?,?)")
                     .bind(&request).bind(detail).bind(allow).bind(deadline).execute(&mut **tx).await?;
+                if allow
+                    && let Some(fingerprint) = optional
+                        .as_ref()
+                        .and_then(|op| self.target.action_fingerprint(op))
+                {
+                    one(sqlx::query(
+                        "INSERT INTO optional_actions(request_id,fingerprint) VALUES(?,?)",
+                    )
+                    .bind(&request)
+                    .bind(fingerprint.as_slice())
+                    .execute(&mut **tx)
+                    .await?
+                    .rows_affected())?;
+                }
                 if allow && let Some(path) = self.optional_read(key) {
                     one(
                         sqlx::query("INSERT INTO optional_reads(request_id,path) VALUES(?,?)")
@@ -285,8 +304,8 @@ impl Running {
                 self.decision = Some((key, false));
                 return Ok(Some(false));
             }
-            Event::Resolved(key) if self.permitted_read == Some(key) => {
-                self.permitted_read = None;
+            Event::Resolved(key) if self.permitted_tool == Some(key) => {
+                self.permitted_tool = None;
                 return Ok(Some(false));
             }
             // The adapter has matched this withdrawal to a native ticket.

@@ -238,7 +238,13 @@ async fn pending(live: &mut Live, peer: &mut Peer, request: Value, expected: boo
     peer.send(item("item/started", command("inProgress"))).await;
     assert!(matches!(next(live).await, Event::Tool { text, .. } if text.contains("check")));
     peer.send(request).await;
-    let Event::Approval { key, detail, allow } = next(live).await else {
+    let Event::Approval {
+        optional: None,
+        key,
+        detail,
+        allow,
+    } = next(live).await
+    else {
         panic!("missing decision")
     };
     assert_eq!(allow, expected);
@@ -415,6 +421,7 @@ async fn file_grant_shows_the_actual_change_and_never_expands_write_scope() {
     )
     .await;
     let Event::Approval {
+        optional: None,
         key,
         detail,
         allow: false,
@@ -532,6 +539,7 @@ async fn cancel_as_only_native_refusal_is_previewed_and_consumed_once() {
         request["params"]["availableDecisions"] = json!(["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["check"]}},"cancel"]);
         peer.send(request).await;
         let Event::Approval {
+            optional: None,
             key,
             detail,
             allow: true,

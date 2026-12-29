@@ -28,7 +28,7 @@ async fn only_an_approved_file_change_reports_a_patch() {
             }
         ));
         assert!(
-            matches!(w.next().await.unwrap(),Event::Approval{key,allow:true,detail} if key==index && detail.contains("hello"))
+            matches!(w.next().await.unwrap(),Event::Approval {optional: Some(_),key,allow:true,detail} if key==index && detail.contains("hello"))
         );
         assert!(!dir.0.join("example").exists());
         assert!(w.decide(index + 1, true).await.is_err());
@@ -355,6 +355,7 @@ async fn host_tool_decisions_are_bound_to_one_pi_call() {
         peer.write_all(b"{\"name\":\"host\",\"args\":{\"tool\":\"mcp__atlas__color\",\"input\":{\"key\":\"blue\"}}}\n").await.unwrap();
         assert!(matches!(w.next().await, Ok(Event::Tool { .. })));
         let Event::Approval {
+            optional: Some(_),
             key,
             detail,
             allow: true,
@@ -369,17 +370,15 @@ async fn host_tool_decisions_are_bound_to_one_pi_call() {
         );
         w.decide(key, allow).await.unwrap();
         assert!(w.decide(key, true).await.is_err());
+        let mut line = [0u8; 6];
+        let expected: &[u8] = if allow { b"allow\n" } else { b"deny\n" };
+        let n = rustix::io::read(&peer, &mut line[..]).unwrap();
+        assert_eq!(&line[..n], expected);
         assert!(matches!(w.next().await, Ok(Event::Resolved(_))));
-        let receipt = async {
-            let mut reader = BufReader::new(peer);
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            assert_eq!(line, if allow { "allow\n" } else { "deny\n" });
-            if allow {
-                reader.get_mut().write_all(b"ok\n").await.unwrap();
-            }
-        };
-        let (out, ()) = tokio::join!(w.next(), receipt);
+        if allow {
+            peer.write_all(b"ok\n").await.unwrap();
+        }
+        let out = w.next().await;
         assert!(
             matches!(
                 out,

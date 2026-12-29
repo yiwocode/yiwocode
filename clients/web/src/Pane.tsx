@@ -1,6 +1,12 @@
 import { reviewInputs } from "./drafts";
 import { msg } from "./i18n";
 import { region } from "./i18n";
+import {
+  approvalKind,
+  contextPercent,
+  hostAccess,
+  withContext,
+} from "./display";
 import { Usage } from "./DisplayPanel";
 import { retire } from "./drafts";
 import { hasEvidence } from "./replay";
@@ -11,7 +17,7 @@ import { downloadBranch } from "./branchExport";
 import type { Availability } from "./Capabilities";
 import { Answer, Question, printable, copyText, ToolResult } from "./Reading";
 import { forkBeforeUser, syntax } from "./MenuCommands";
-import { useGrants } from "./useGrants";
+import { authorizeNew, useGrants } from "./useGrants";
 import { ReplyChanges } from "./LineReview";
 import { TransferStatus, Handoff, Thinking } from "./Actions";
 import { providers } from "./Symbols";
@@ -275,6 +281,7 @@ function NewSession({
     project.id + retry,
   );
   const here = spaces?.value?.find((w) => w.id === project.workspaceId);
+  const [authorized, authorize] = useState<ModelChoice>();
   const [opened, hold] = useState<Snapshot>();
   const { starts } = useStudio();
   const prior = starts.get(project.workspaceId);
@@ -365,6 +372,10 @@ function NewSession({
     return { choice: { native, profile } };
   }, [here?.execute, discovery, selection, preferred, provider, project.id, t]);
   const { choice, error: discoveryError } = launch;
+  const autoChosen =
+    !!choice &&
+    authorized?.native === choice.native &&
+    JSON.stringify(authorized.profile) === JSON.stringify(choice.profile);
   useLayoutEffect(() => {
     if (!selection && choice && (draft || files.length)) choose(choice);
     if (draft || files.length || choice || selection)
@@ -486,18 +497,28 @@ function NewSession({
         }
         return;
       }
-      if (!ctl.signal.aborted) {
-        look.save({
-          ...look.value,
-          preferred: {
-            agent: choice.native.provider,
-            id: choice.profile.model,
-            effort: choice.profile.effort,
-          },
-        });
-        starts.delete(project.workspaceId);
-        created(room, draft, next, inputs, permission, false, secondary);
+      if (ctl.signal.aborted) return;
+      let restore = false;
+      if (autoChosen && permission === "ask") {
+        try {
+          await authorizeNew(user, room, ctl.signal);
+        } catch {
+          restore = true;
+        }
       }
+      if (ctl.signal.aborted) return;
+      // Keep the launch draft until the created session takes ownership.
+      look.save({
+        ...look.value,
+        preferred: {
+          agent: choice.native.provider,
+          id: choice.profile.model,
+          effort: choice.profile.effort,
+        },
+      });
+      starts.delete(project.workspaceId);
+      created(room, draft, next, inputs, permission, restore, secondary);
+      if (restore) toast(msg(t, "pane.autoFailed"));
     } catch (e) {
       if (!ctl.signal.aborted) {
         void refresh();
@@ -625,6 +646,8 @@ function NewSession({
           attach={attach}
           project={project}
           transport={choice?.native.composer}
+          launchAuto={autoChosen}
+          setLaunchAuto={(value) => authorize(value ? choice : undefined)}
           selectedProfile={choice?.profile}
           provider={provider}
           model={choice?.profile.model ?? ""}
@@ -640,7 +663,10 @@ function NewSession({
           edit={edit}
           send={send}
           permission={permission}
-          changePermission={changePermission}
+          changePermission={(mode) => {
+            authorize(undefined);
+            changePermission(mode);
+          }}
           checking={checking}
           disabled={busy || !choice || !canStart}
           blank
@@ -680,7 +706,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     (next: Snapshot) => (secondary ? d.pair : d.display)({ room: next }),
     [secondary, d.pair, d.display],
   );
-  const c = useConversation(
+  const conversation = useConversation(
     user,
     room,
     drafts,
@@ -689,7 +715,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     initial.permission,
   );
   const { state, edit, composer, notice, saved, draft, connected, submitted } =
-    c;
+    conversation;
   const { log, unread, latest } = useReading(state, saved, composer);
   const report = useCapabilities(
     user,
@@ -697,6 +723,15 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     connected,
     notice?.refused && notice.code === "NOT_FOUND" ? notice.command : undefined,
   );
+  const c = {
+    ...conversation,
+    metrics: withContext(
+      conversation.metrics,
+      connected && !state.active && !state.shared && !state.archived
+        ? report.report?.grokContext
+        : undefined,
+    ),
+  };
   const grants = useGrants(
     user,
     state,
@@ -708,7 +743,8 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
       !report.missing
       ? report.loading || !connected
         ? "waiting"
-        : report.report?.composer?.optionalReads
+        : report.report?.composer?.sessionApprovals ||
+          report.report?.composer?.optionalReads
       : false,
   );
   const entry = d.entries.find((e) => e.session.id === room.sid),
@@ -1307,7 +1343,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
               </small>
             </div>
             {m.source && (
-              <details className="small mute">
+              <details className="small mute messageSource">
                 <summary>{msg(t, "pane.messageSource")}</summary>
                 {printable(m.source)}
               </details>
@@ -2018,13 +2054,9 @@ function Requests({
       if (action.startsWith("Claude Code · ScheduleWakeup · "))
         return msg(t, "pane.oneScheduledFollowUpWillIncurAdditional");
     }
-    if (action.includes("\nHost access · "))
+    if (hostAccess(action))
       return msg(t, "pane.hostCommandsMayAccessOtherFilesAnd");
-    if (
-      action.startsWith("Claude Code · Read\n") ||
-      action.startsWith("RPi · read\n") ||
-      (action.startsWith("Pi · ") && action.split("\n")[1]?.startsWith("Read "))
-    )
+    if (kind === "read")
       return msg(t, "pane.theRequestingModelWillReceiveTheFile");
     return msg(t, "pane.thisOperationCanExposeFilesOrChange");
   }
@@ -2038,6 +2070,24 @@ function Requests({
     if (answer && (answer.id !== input?.id || answer.turnId !== turn))
       delete c.saved.answer;
   }, [turn, input?.id]);
+  const exact =
+    !!approval &&
+    grants.current?.optional === approval &&
+    grants.current.actions &&
+    !grants.current.automatic;
+  const kind = approvalKind(description);
+  const command = kind === "command";
+  const heading = simulated
+    ? msg(t, "agents.practice")
+    : !canAllow || !detail
+      ? msg(t, "pane.approvalRequired")
+      : command
+        ? msg(t, "pane.allowCommand")
+        : kind === "read"
+          ? msg(t, "pane.allowRead")
+          : kind === "edit"
+            ? msg(t, "pane.allowEdit")
+            : msg(t, "pane.allowTool");
   if (c.state.archived) return null;
   return (
     <>
@@ -2047,26 +2097,19 @@ function Requests({
         </button>
       )}
       {approval && later !== approval && (
-        <div className="card decision" data-request={approval}>
+        <div className="card decision approvalCard" data-request={approval}>
           <div className="row strong">
             <Icon name="shield" c="accent" />
-            {simulated
-              ? msg(t, "agents.practice")
-              : msg(t, "pane.approvalRequired")}
-            {detail &&
-              " · " +
-                printable(detail.trim().split("\n")[0]!.slice(0, 96))}{" "}
+            <span>{heading}</span>
             {spacer}
-            <button onClick={() => defer(approval)}>
+            <button className="mute" onClick={() => defer(approval)}>
               {msg(t, "pane.later")}
             </button>
           </div>
-          <p className="small">
+          <p className="small approvalTarget">
             {[
               d.serverName,
-              target?.host,
               origin?.project?.name,
-              target?.root,
               checkout,
               target ? agentNames[target.provider] : c.state.profile,
               c.state.active?.turnModel ?? target?.model,
@@ -2074,13 +2117,27 @@ function Requests({
               .filter(Boolean)
               .join(" · ")}
           </p>
-          <p className="small">{risk()}</p>
+          {target && (
+            <p className="small approvalTarget">
+              <bdi>
+                {target.host} · {target.root}
+              </bdi>
+            </p>
+          )}
           <div className="cmdPreview">
-            <Icon name="terminal" />
+            <Icon name={command ? "terminal" : "file"} />
             <code style={{ whiteSpace: "pre-wrap" }}>
               {printable(description)}
             </code>
           </div>
+          <p className="info">
+            {risk()}{" "}
+            {exact && c.permission === "ask"
+              ? msg(t, "pane.exactHelp")
+              : grants.current?.automatic
+                ? msg(t, "pane.pastRequest")
+                : null}
+          </p>
           <div className="cluster decide">
             {c.permission !== "ask" && (
               <button
@@ -2104,7 +2161,17 @@ function Requests({
                 {msg(t, "pane.allowOnce")}
               </button>
             )}
+            {canAllow && c.permission === "ask" && exact && (
+              <button
+                className="border"
+                disabled={!grants.live || !c.mayRespond}
+                onClick={() => grants.change("action")}
+              >
+                {msg(t, "pane.allowForThisSession")}
+              </button>
+            )}
             {canAllow &&
+              !exact &&
               c.permission === "ask" &&
               grants.current?.pending === approval &&
               grants.current.enabled &&
@@ -2119,7 +2186,7 @@ function Requests({
               )}
             <button
               className="mute"
-              disabled={!c.mayRespond}
+              disabled={!c.mayRespond || grants.busy}
               onClick={() =>
                 c.submit({
                   type: "approval.respond",
@@ -2176,6 +2243,8 @@ type ComposeProps = {
   transport?: ModelChoice["native"]["composer"];
   permission: Permission;
   changePermission: (v: Permission) => void;
+  launchAuto?: boolean;
+  setLaunchAuto?: (v: boolean) => void;
   preparing?: boolean;
   selectedProfile?: ModelChoice["profile"] | undefined;
   live?: Availability;
@@ -2204,6 +2273,8 @@ function Composer({
   transport,
   permission,
   changePermission,
+  launchAuto,
+  setLaunchAuto,
   preparing = false,
   selectedProfile,
   live,
@@ -2565,10 +2636,20 @@ function Composer({
       count((n) => n - 1);
     }
   }
+  const [autoReview, confirmAuto] = useState<{
+    grant: Grants["current"];
+    target: ComposeProps["transport"];
+  }>();
+  const automatic = launchAuto || grants?.current?.automatic;
   const [confirmGrant, reviewGrant] = useState<Grants["current"]>();
   const planning = c ? !!live?.has("permission.mode") : !!transport?.plan;
   const restricted = permission !== "ask";
-  const granted = !!(grants?.current?.workspace || grants?.current?.file);
+  const granted = !!(
+    automatic ||
+    grants?.current?.action ||
+    grants?.current?.workspace ||
+    grants?.current?.file
+  );
   const grantStatus = grants?.uncertain
     ? msg(t, "pane.grantUncertain")
     : grants?.failed
@@ -2586,16 +2667,24 @@ function Composer({
         ? msg(t, "pane.plan")
         : grantStatus
           ? grantStatus
-          : grants?.current?.workspace
-            ? msg(t, "pane.noApprovalForReads")
-            : grants?.current?.file
-              ? msg(t, "pane.1FileAllowed")
-              : msg(t, "pane.askWhenNeeded");
+          : automatic
+            ? msg(t, "pane.fullAccess")
+            : grants?.current?.action
+              ? msg(t, "pane.exactGrant")
+              : grants?.current?.workspace
+                ? msg(t, "pane.noApprovalForReads")
+                : grants?.current?.file
+                  ? msg(t, "pane.1FileAllowed")
+                  : msg(t, "pane.askWhenNeeded");
   const active = c?.state.active,
     controls = c?.state.controls;
   const metric = (key: string) =>
-    c?.display?.items.find((i) => i.key === key)?.value;
-  const speed = metric("rate.output") ?? metric("rate.average"),
+    c?.metrics.items.find((i) => i.key === key)?.value;
+  const speed =
+      metric("rate.output") ?? metric("rate.average") ?? metric("rate.elapsed"),
+    tokens = metric("usage.total"),
+    incoming = metric("usage.input"),
+    outgoing = metric("usage.output"),
     used = metric("context.used"),
     limit = metric("context.limit");
   const percent =
@@ -2604,10 +2693,9 @@ function Composer({
   const branch = project && d.branch.get(project.workspaceId);
   useLayoutEffect(() => {
     const el = input.current;
-    if (el) {
-      el.style.height = "0px";
-      el.style.height = el.scrollHeight + "px";
-    }
+    if (!el || CSS.supports("field-sizing", "content")) return;
+    el.style.height = "0px";
+    el.style.height = el.scrollHeight + "px";
   }, [draft, input]);
   useEffect(() => {
     if (!d.narrow && (!c || document.activeElement === document.body))
@@ -2985,7 +3073,8 @@ function Composer({
           value={draft}
           onChange={(e) => {
             place(e.target.selectionStart);
-            edit(e.target.value);
+            if (c) c.edit(e.target.value, true);
+            else edit(e.target.value);
             ignore("");
             move(0);
           }}
@@ -3116,6 +3205,7 @@ function Composer({
       </div>
       <div className="row meta">
         <button
+          data-act="branch"
           aria-label={msg(t, "inspector.branchesAndWorktrees")}
           onClick={project ? menu("branches") : () => showPanel("trees")}
         >
@@ -3124,6 +3214,9 @@ function Composer({
           {down}
         </button>
         <button
+          data-act="mode"
+          title={mode}
+          className={granted ? "elevated" : ""}
           aria-label={msg(t, "pane.sessionPermissions")}
           onClick={menu("mode")}
         >
@@ -3131,9 +3224,13 @@ function Composer({
           <span>{mode}</span>
           {down}
         </button>
-        <button className="thinkPref" onClick={menu("thinking")}>
+        <button
+          className="thinkPref"
+          aria-label={msg(t, "actions.thinkingDisplay")}
+          onClick={menu("thinking")}
+        >
           <Icon name="spark" />
-          {msg(t, "actions.thinkingDisplay")}
+          <span>{msg(t, "actions.thinkingDisplay")}</span>
           {down}
         </button>
         {spacer}
@@ -3141,7 +3238,9 @@ function Composer({
           className="runDetails"
           aria-label={msg(t, "pane.runDetailsAndContext")}
           title={[
-            msg(t, "displaypanel.speed") +
+            (metric("rate.elapsed") === undefined
+              ? msg(t, "displaypanel.speed")
+              : msg(t, "pane.elapsedRate")) +
               " · " +
               (speed === undefined
                 ? msg(t, "pane.notReported")
@@ -3150,11 +3249,25 @@ function Composer({
               " · " +
               (percent == null
                 ? msg(t, "pane.notReported")
-                : Math.round(percent) + "%"),
+                : contextPercent(percent)),
           ].join("\n")}
           onClick={() => showPanel("context")}
         >
           {speed !== undefined && <i>{Number(speed.toFixed(2))} tok/s</i>}
+          {(tokens !== undefined ||
+            incoming !== undefined ||
+            outgoing !== undefined) && (
+            <span className="tokenCount">
+              {tokens !== undefined
+                ? tokens + " tok"
+                : [
+                    incoming !== undefined ? "↑" + incoming : "",
+                    outgoing !== undefined ? "↓" + outgoing : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+            </span>
+          )}
           <span
             className="meter"
             style={
@@ -3163,7 +3276,11 @@ function Composer({
               } as React.CSSProperties
             }
           />
-          {percent == null ? "—" : Math.round(percent) + "%"}
+          {percent == null
+            ? used !== undefined
+              ? used + " tok"
+              : "—"
+            : contextPercent(percent)}
           <span className="detailText">{msg(t, "inspector.runDetails")}</span>
         </button>
       </div>
@@ -3416,8 +3533,7 @@ function Composer({
                   onClick={() => {
                     close();
                     changePermission("ask");
-                    if (grants?.current?.workspace || grants?.current?.file)
-                      void grants.change("ask");
+                    if (granted && grants?.current) void grants.change("ask");
                   }}
                 />
                 <Option
@@ -3452,15 +3568,34 @@ function Composer({
                     close();
                   }}
                 />
-                {c && live?.report && (
-                  <p className="info">
-                    {msg(t, "pane.fullAccess")} ·{" "}
-                    {grantStatus
-                      ? grantStatus
-                      : grants?.current?.enabled
-                        ? msg(t, "pane.grantScope")
-                        : msg(t, "pane.noGrantSupport")}
-                  </p>
+                {(transport?.sessionApprovals ||
+                  live?.report?.composer?.sessionApprovals ||
+                  grants?.current?.actions) && (
+                  <Option
+                    icon="spark"
+                    label={msg(t, "pane.fullAccess")}
+                    active={!!automatic}
+                    tail={tick(!!automatic)}
+                    detail={
+                      grantStatus ??
+                      (c && !grants?.current?.actions
+                        ? msg(t, "pane.autoUnavailable")
+                        : msg(t, "pane.autoHelp"))
+                    }
+                    disabled={
+                      !!automatic ||
+                      !!preparing ||
+                      restricted ||
+                      !!(c && (!grants?.current?.actions || !grants.live))
+                    }
+                    onClick={() => {
+                      close();
+                      confirmAuto({
+                        grant: grants?.current,
+                        target: transport,
+                      });
+                    }}
+                  />
                 )}
                 {grants?.unverified && (
                   <Option
@@ -3481,7 +3616,12 @@ function Composer({
                         icon="x"
                         label={msg(t, "pane.revokeThisGrant")}
                         detail={
-                          grants.current?.file ?? msg(t, "pane.workspaceReads")
+                          automatic
+                            ? msg(t, "pane.fullAccess")
+                            : grants.current?.action
+                              ? msg(t, "pane.exactGrant")
+                              : (grants.current?.file ??
+                                msg(t, "pane.workspaceReads"))
                         }
                         disabled={!grants.live}
                         onClick={() => {
@@ -3503,22 +3643,26 @@ function Composer({
                         }}
                       />
                     ) : (
-                      <Option
-                        icon="spark"
-                        tail={tick(!!grants.current?.workspace)}
-                        label={msg(t, "pane.noApprovalForSandboxFileReads")}
-                        disabled={
-                          restricted ||
-                          !grants.current?.enabled ||
-                          !grants.live ||
-                          grants.current.workspace
-                        }
-                        detail={msg(t, "pane.thisSessionAndLoginOnly")}
-                        onClick={() => {
-                          close();
-                          reviewGrant(grants.current);
-                        }}
-                      />
+                      grants.current?.enabled &&
+                      !automatic &&
+                      !grants.current.action && (
+                        <Option
+                          icon="spark"
+                          tail={tick(!!grants.current?.workspace)}
+                          label={msg(t, "pane.noApprovalForSandboxFileReads")}
+                          disabled={
+                            restricted ||
+                            !grants.current?.enabled ||
+                            !grants.live ||
+                            grants.current.workspace
+                          }
+                          detail={msg(t, "pane.thisSessionAndLoginOnly")}
+                          onClick={() => {
+                            close();
+                            reviewGrant(grants.current);
+                          }}
+                        />
+                      )
                     )}
                   </>
                 )}
@@ -3531,6 +3675,51 @@ function Composer({
         <div className="banner">
           {msg(t, "pane.approvalOutcomeUnknownRecheckPermissions")}
         </div>
+      )}
+      {autoReview && (
+        <Popup
+          title={msg(t, "pane.autoTitle")}
+          close={() => confirmAuto(undefined)}
+        >
+          <p className="approvalTarget">
+            {[
+              d.serverName,
+              project?.name,
+              c?.state.native?.root,
+              branch,
+              c
+                ? d.entries.find((e) => e.session.id === c.state.sid)?.title
+                : msg(t, "pane.newSession2"),
+              provider && agentNames[provider],
+              model,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          <div className="banner decision">{msg(t, "pane.autoRisk")}</div>
+          <p className="info">{msg(t, "pane.autoLimits")}</p>
+          <div className="actions">
+            <button onClick={() => confirmAuto(undefined)}>
+              {msg(t, "actions.cancel")}
+            </button>
+            <button
+              className="primary"
+              disabled={
+                restricted ||
+                (c
+                  ? !grants?.live || grants.current !== autoReview.grant
+                  : !setLaunchAuto || transport !== autoReview.target)
+              }
+              onClick={() => {
+                confirmAuto(undefined);
+                if (c) void grants?.change("automatic");
+                else setLaunchAuto?.(true);
+              }}
+            >
+              {msg(t, "pane.autoConfirm")}
+            </button>
+          </div>
+        </Popup>
       )}
       {confirmGrant && (
         <Popup

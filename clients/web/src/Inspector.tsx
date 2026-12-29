@@ -19,10 +19,9 @@ import {
   type Query,
   type Review,
 } from "./workspace";
-import { agentNames, type Target } from "./native";
+import { type Target } from "./native";
 import { type Conversation } from "./useConversation";
 import { ProfileHandoff } from "./Actions";
-import { composition } from "./display";
 import { Usage, Metrics } from "./DisplayPanel";
 import { transcript } from "./messages";
 import {
@@ -881,19 +880,6 @@ function ReviewPanel({
           </>
         ) : panel === "context" ? (
           <>
-            <h3>{msg(t, "inspector.runDetails")}</h3>
-            <div className="card readingCard">
-              {[
-                project?.name,
-                c?.state.native
-                  ? agentNames[c.state.native.provider]
-                  : c?.state.profile,
-                c?.state.native?.model,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-              <p>{activityLabel(c?.state.active?.state, t)}</p>
-            </div>
             {c && <RunReadings c={c} literal={!!live?.report?.literal} />}
             {live && c && <RunDetails live={live} c={c} />}
           </>
@@ -2458,18 +2444,27 @@ export function RunReadings({
   literal: boolean;
 }) {
   const t = useText();
-  const coverage =
-    c.display && composition(c.display.items, c.display.coverage);
   return (
     <>
-      <div className="inspectBlock">
-        {c.state.native && (
-          <p>
-            {c.state.native.host} · {c.state.native.root}
-          </p>
-        )}
+      <div
+        data-readings=""
+        role="region"
+        aria-label={msg(t, "inspector.runDetails")}
+      >
+        <Metrics c={c} literal={literal} t={t} />
+      </div>
+      <div className="inspectBlock runtimeExtras">
+        <details>
+          <summary>{msg(t, "actions.thinkingDisplay")}</summary>
+          <ThinkingChoices />
+        </details>
         <details>
           <summary>{msg(t, "inspector.sessionAndSynchronization")}</summary>
+          {c.state.native && (
+            <p>
+              {c.state.native.host} · {c.state.native.root}
+            </p>
+          )}
           <p>
             {msg(t, "displaypanel.session")} · {c.state.sid}
           </p>
@@ -2486,26 +2481,6 @@ export function RunReadings({
           </p>
           <button onClick={c.refresh}>{msg(t, "inspector.reconnect")}</button>
         </details>
-      </div>
-      <details className="inspectBlock">
-        <summary>{msg(t, "actions.thinkingDisplay")}</summary>
-        <ThinkingChoices />
-      </details>
-      <div data-readings="">
-        {c.display?.items.length ? (
-          <>
-            {coverage && (
-              <p className="info">
-                {coverage === "complete"
-                  ? msg(t, "inspector.completeComposition")
-                  : msg(t, "inspector.partialComposition")}
-              </p>
-            )}
-            <Metrics c={c} literal={literal} t={t} />
-          </>
-        ) : (
-          <p className="info">{msg(t, "inspector.unknownAwaitingReadings")}</p>
-        )}
       </div>
       <div className="row">
         <button className="border" onClick={c.refresh}>

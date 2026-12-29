@@ -385,7 +385,15 @@ pub(super) fn inspect(
             )
         };
         let allow = ticket.input.is_some();
-        Ok((ticket, Event::Approval { key, detail, allow }))
+        Ok((
+            ticket,
+            Event::Approval {
+                optional: None,
+                key,
+                detail,
+                allow,
+            },
+        ))
     })
 }
 

@@ -151,7 +151,7 @@ export function useReading(
           old.end !== next.end ||
           old.direction !== next.direction
         )
-          saved.save({ selection: next });
+          saved.save({ selection: next }, true);
       }
     }
     const onLog = () => saved.save({ focus: "log" });
@@ -159,6 +159,7 @@ export function useReading(
     const flush = () => {
       scroll();
       caret();
+      saved.flush();
     };
     // Restore before any focus event, including on an initially hidden
     // thread. A user can type before the first visible resize callback.
@@ -184,6 +185,7 @@ export function useReading(
     input?.addEventListener("blur", caret);
     window.addEventListener("pagehide", flush);
     return () => {
+      saved.flush();
       observer.disconnect();
       updates.disconnect();
       el.removeEventListener("scroll", scroll);

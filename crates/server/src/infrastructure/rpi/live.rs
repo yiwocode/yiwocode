@@ -82,6 +82,8 @@ pub(crate) struct Live {
     queue: queue::Queue,
     pub(crate) denied: bool,
     sealing: Option<String>,
+    stats: Option<(tokio::time::Instant, u64)>,
+    window_limit: Option<u64>,
     maintenance: Option<Box<maintenance::Action>>,
     seal: bool,
     verifying: bool,
@@ -194,6 +196,8 @@ impl Live {
                 automatic: Default::default(),
                 queue: Default::default(),
                 sealing: None,
+                stats: None,
+                window_limit: None,
                 maintenance: None,
                 seal: rpc.coding || matches!(turns.last(), Some(Exchange::Sealed(_))),
                 verifying: false,
@@ -574,7 +578,39 @@ impl Live {
         result
     }
 
+    // A terminal history seal has already succeeded. This optional RPC
+    // cannot turn a verified completion into an unknown dispatch. Keep
+    // partial I/O and one absolute deadline across cancelled service polls.
+    async fn finish_stats(&mut self, deadline: tokio::time::Instant, limit: u64) -> Result<Event> {
+        let response = tokio::time::timeout_at(deadline, async {
+            while !self.outgoing.is_empty() {
+                let n = self.write.write(&self.outgoing).await?;
+                if n == 0 {
+                    return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+                }
+                self.outgoing.drain(..n);
+            }
+            self.read_frame().await
+        })
+        .await;
+        self.stats = None;
+        self.rpc.phase = Phase::Closed;
+        let mut event = self.terminal.take().ok_or(RpiError::State)?;
+        if let Ok(Ok(frame)) = response
+            && let Event::Completed(Some(crate::infrastructure::coding::NativeTotals::Rpi {
+                window,
+                ..
+            })) = &mut event
+        {
+            *window = verified_window(&frame, &self.native, &self.file, limit);
+        }
+        Ok(event)
+    }
+
     async fn advance(&mut self) -> Result<Event> {
+        if let Some((deadline, limit)) = self.stats {
+            return self.finish_stats(deadline, limit).await;
+        }
         if self.rpc.phase == Phase::Closed
             && let Some(event) = self.terminal.take()
         {
@@ -669,6 +705,17 @@ impl Live {
             if let Some(digest) = self.sealing.take() {
                 self.check_entries(&frame)?;
                 self.history = Some(branch::seal(&frame, "end-entries", &digest)?);
+                if self.maintenance.is_none()
+                    && matches!(self.terminal, Some(Event::Completed(Some(_))))
+                    && let Some(limit) = self.window_limit
+                {
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+                    self.stats = Some((deadline, limit));
+                    self.outgoing = Zeroizing::new(
+                        b"{\"type\":\"get_session_stats\",\"id\":\"window\"}\n".to_vec(),
+                    );
+                    return self.finish_stats(deadline, limit).await;
+                }
                 self.rpc.phase = Phase::Closed;
                 if let Some(action) = &mut self.maintenance
                     && let Some(text) = action.report.take()
@@ -735,6 +782,9 @@ impl Live {
                 {
                     return Err(RpiError::Protocol.into());
                 }
+                self.window_limit = data["model"]["contextWindow"]
+                    .as_u64()
+                    .filter(|v| (1..=crate::domain::display::MAX).contains(v));
                 if let Event::Completed(totals) = &mut terminal {
                     *totals = self
                         .rpc
@@ -836,4 +886,20 @@ impl Blocks {
         }
         Some(Signal::Delta(update["delta"].as_str()?.into()))
     }
+}
+
+fn verified_window(frame: &Value, native: &str, file: &Path, limit: u64) -> Option<[u64; 2]> {
+    let data = &frame["data"];
+    let usage = &data["contextUsage"];
+    let used = usage["tokens"].as_u64()?;
+    (frame["type"] == "response"
+        && frame["id"] == "window"
+        && frame["command"] == "get_session_stats"
+        && frame["success"] == true
+        && data["sessionId"] == native
+        && data["sessionFile"].as_str().map(Path::new) == Some(file)
+        && usage["contextWindow"].as_u64() == Some(limit)
+        && (1..=crate::domain::display::MAX).contains(&limit)
+        && used <= limit)
+        .then_some([used, limit])
 }

@@ -162,11 +162,9 @@ impl Live {
                 let detail = format!(
                     "RPi · bash\nCommand\n{command}\nHost access · Can reach files outside the project, external services and the network.\nOutput stays in history and is excluded from model context."
                 );
-                action.events.push_back(Event::Approval {
-                    key: 1,
-                    detail,
-                    allow: true,
-                });
+                action
+                    .events
+                    .push_back(Event::tool_approval(1, detail, true, command.as_bytes()));
                 return Ok(());
             }
         }

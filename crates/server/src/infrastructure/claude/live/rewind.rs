@@ -271,6 +271,7 @@ impl Live {
             if let Phase::Checking(detail) = &restore.phase {
                 if let Ok(ids) = verified {
                     self.pending.push_back(Event::Approval {
+                        optional: None,
                         key: 1,
                         detail: detail.clone(),
                         allow: true,

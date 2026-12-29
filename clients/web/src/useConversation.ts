@@ -5,11 +5,12 @@ import { toast, useText } from "./UI";
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import type { Display } from "./display";
+import { runMetrics, type Display } from "./display";
 import { Failure, IdentityChanged, type Identity } from "./api";
 import { advance, hasEvidence, initial } from "./replay";
 import { draftScope, snapshot, type Snapshot } from "./sessions";
@@ -62,28 +63,37 @@ export function useConversation(
     saved.subscribe,
     () => saved.data.composition,
   );
-  function compose(patch: Partial<typeof saved.data.composition>) {
+  function compose(
+    patch: Partial<typeof saved.data.composition>,
+    typing = false,
+  ) {
     const composition = { ...saved.data.composition, ...patch };
     if (patch.draft === undefined) saved.save({ composition });
     else {
       const input = composer.current;
-      saved.save({
-        composition,
-        selection:
-          input && input.value === patch.draft ? selection(input) : null,
-      });
+      saved.save(
+        {
+          composition,
+          selection:
+            input && input.value === patch.draft ? selection(input) : null,
+        },
+        typing,
+      );
     }
   }
-  function edit(draft: string) {
+  function edit(draft: string, typing = false) {
     if (notice?.resourceRefused && draft !== saved.data.composition.draft)
       notify(null);
     const sent = saved.data.composition.submitted;
-    compose({
-      draft,
-      ...(sent?.consumeSlash && {
-        submitted: { ...sent, consumeSlash: false },
-      }),
-    });
+    compose(
+      {
+        draft,
+        ...(sent?.consumeSlash && {
+          submitted: { ...sent, consumeSlash: false },
+        }),
+      },
+      typing && !sent,
+    );
   }
   const [connection, online] = useState<
     false | { display: Display | undefined }
@@ -232,7 +242,13 @@ export function useConversation(
         latest.current = next;
 
         set(next);
-        online({ display: view });
+        online((old) =>
+          old &&
+          old.display?.serial === view?.serial &&
+          JSON.stringify(old.display) === JSON.stringify(view)
+            ? old
+            : { display: view },
+        );
         timer = window.setTimeout(
           poll,
           next.high > next.through ? 0 : next.active ? 110 : 600,
@@ -556,7 +572,26 @@ export function useConversation(
     }
   }
 
+  const display = connection ? connection.display : undefined;
+  const history = state.native ? state.activity : state.events;
+  const metrics = useMemo(
+    () =>
+      runMetrics(
+        display,
+        state.bindingId,
+        connection && !state.shared && !state.archived ? history : [],
+      ),
+    [
+      display,
+      state.bindingId,
+      history,
+      !!connection,
+      state.shared,
+      state.archived,
+    ],
+  );
   return {
+    metrics,
     permission,
     changePermission,
     draft,
@@ -571,7 +606,7 @@ export function useConversation(
     dismiss: () => notify(null),
     pending,
     connected,
-    display: connection ? connection.display : undefined,
+    display,
     refresh,
     checkReceipt,
     ready,

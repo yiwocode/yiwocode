@@ -1,7 +1,7 @@
 import { msg, type Copy } from "./i18n";
 import type { Tool as Run } from "./messages";
 import type { ReactNode } from "react";
-import { memo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { useText, Tool, toast } from "./UI";
 import { Icon } from "./Symbols";
 export function printable(value: string) {
@@ -162,7 +162,7 @@ export function ToolResult({
 }) {
   const t = useText(),
     { start, finish, omitted } = run;
-  const output = printable(run.output);
+  const output = useMemo(() => printable(run.output), [run.output]);
   const status = toolStatus(run, t);
   return (
     <details open={expanded} onToggle={(e) => change?.(e.currentTarget.open)}>
@@ -216,7 +216,7 @@ export function Question({
   const [value, edit] = useState(initial),
     t = useText();
   return (
-    <div className="card decision">
+    <div className="card decision question">
       <b className="replyText">{printable(prompt)}</b>{" "}
       <button onClick={later}>{msg(t, "pane.later")}</button>
       {options ? (

@@ -224,3 +224,19 @@ fn persisted_delegation_requires_a_bounded_nonblank_task() {
         assert_eq!(super::admitted(&target, &raw).unwrap(), (false, allowed));
     }
 }
+
+#[test]
+fn session_decisions_follow_the_effective_recipient() {
+    let mut target = test_target();
+    let operation = [4; 32];
+    assert!(target.action_fingerprint(&operation).is_none());
+    target.subagent = false;
+    let bound = target.action_fingerprint(&operation).unwrap();
+    target.turn_model = Some("another".into());
+    let temporary = target.action_fingerprint(&operation).unwrap();
+    assert_ne!(bound, temporary);
+    target.model = "another".into();
+    target.turn_model = None;
+    assert_eq!(target.action_fingerprint(&operation), Some(temporary));
+    assert_ne!(target.action_fingerprint(&[5; 32]), Some(temporary));
+}

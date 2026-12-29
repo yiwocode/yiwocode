@@ -30,6 +30,8 @@ pub(crate) enum Event {
         key: u64,
         detail: String,
         allow: bool,
+        // Only the service's own optional tool gates can issue this identity.
+        optional: Option<[u8; 32]>,
     },
     Question {
         format: Option<yiwocode_protocol::events::snapshot::ReplyFormat>,
@@ -43,6 +45,25 @@ pub(crate) enum Event {
     Completed(Option<NativeTotals>),
     Failed,
     Interrupted,
+}
+
+impl Event {
+    pub(crate) fn tool_approval(key: u64, detail: String, allow: bool, operation: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+        let optional = allow.then(|| {
+            let mut digest = Sha256::new();
+            digest.update((operation.len() as u64).to_be_bytes());
+            digest.update(operation);
+            digest.update(detail.as_bytes());
+            digest.finalize().into()
+        });
+        Self::Approval {
+            key,
+            detail,
+            allow,
+            optional,
+        }
+    }
 }
 
 /// Only the turn-local display identity leaves the receiver.

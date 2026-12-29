@@ -294,6 +294,7 @@ export const en = {
   "displaypanel.cacheWrite": "Cache write",
   "displaypanel.total": "Total",
   "displaypanel.firstToken": "First token",
+  "displaypanel.secondUnit": "s",
   "displaypanel.duration": "Duration",
   "displaypanel.output": "Output",
   "displaypanel.input": "Input",
@@ -1702,6 +1703,31 @@ export const en = {
   "displaypanel.assistant": "Assistant",
   "displaypanel.results": "Tool results",
   "displaypanel.attachments": "Attachments",
+  "pane.autoHelp": "Skip optional tool approvals for this session",
+  "pane.autoTitle": "Enable no approvals for this session?",
+  "pane.autoConfirm": "Enable no approvals",
+  "pane.autoRisk":
+    "Tools may change files, run commands and access the network. Server policies and mandatory native confirmations still apply.",
+  "pane.autoLimits":
+    "Applies to this session and login, including models you select for individual turns. Pending requests still need a decision. Switch to Ask when needed to revoke. Changing agent or archiving clears consent.",
+  "pane.autoUnavailable":
+    "Session approval is unavailable under the current policy.",
+  "pane.exactHelp":
+    "Allow for this session remembers only this operation with the same model. Revoke it below the composer.",
+  "pane.exactGrant": "One operation allowed",
+  "pane.allowCommand": "Allow this command to run?",
+  "pane.allowRead": "Allow this file to be read?",
+  "pane.allowEdit": "Allow this file change?",
+  "pane.allowTool": "Allow this operation?",
+  "pane.pastRequest": "This request requires a separate decision.",
+  "pane.usageLoaded": "Loaded turns",
+  "pane.usageLast": "Last turn",
+  "pane.usageEmpty": "Waiting for usage data",
+  "pane.usageTokens": "Tokens",
+  "pane.autoFailed":
+    "Session created. Check permissions before sending. Your draft was kept.",
+  "pane.usageHistory": "Usage history",
+  "pane.elapsedRate": "Avg. speed incl. waits",
   "pane.fullAccess": "No approvals",
   "pane.noGrantSupport":
     "This session requires individual approval. The server has not offered automatic approval for optional requests.",

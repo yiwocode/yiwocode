@@ -109,6 +109,8 @@ pub(super) fn peer() -> (Live, tokio::io::DuplexStream) {
             automatic: Default::default(),
             queue: Default::default(),
             sealing: None,
+            stats: None,
+            window_limit: None,
             maintenance: None,
             seal: false,
             verifying: false,
@@ -323,4 +325,21 @@ fn rpi_input_checks_the_combined_text_and_encoded_request_before_dispatch() {
     live.accepts_images = true;
     live.stage_prompt(&png).unwrap();
     assert!(live.staged.is_some());
+}
+
+#[test]
+fn window_requires_the_verified_session_and_model_capacity() {
+    let mut sample = serde_json::json!({"type":"response","id":"window","command":"get_session_stats","success":true,
+        "data":{"sessionId":"a","sessionFile":"test","contextUsage":{"tokens":0,"contextWindow":500}}});
+    let check =
+        |v: &serde_json::Value| super::verified_window(v, "a", std::path::Path::new("test"), 500);
+    assert_eq!(check(&sample), Some([0, 500]));
+    sample["data"]["sessionId"] = "other".into();
+    assert_eq!(check(&sample), None);
+    sample["data"]["sessionId"] = "a".into();
+    sample["data"]["contextUsage"]["contextWindow"] = 501.into();
+    assert_eq!(check(&sample), None);
+    sample["data"]["contextUsage"]["contextWindow"] = 500.into();
+    sample["data"]["contextUsage"]["tokens"] = 501.into();
+    assert_eq!(check(&sample), None);
 }

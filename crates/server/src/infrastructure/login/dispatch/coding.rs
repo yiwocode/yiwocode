@@ -62,6 +62,25 @@ struct Target {
     turn: String,
 }
 
+impl Target {
+    // Model overrides do not change the binding. Exact consent must still
+    // identify who receives the result, even when the tool args are identical.
+    fn action_fingerprint(&self, operation: &[u8; 32]) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        if self.subagent || self.resource.is_some() {
+            return None;
+        }
+        let recipient = self.turn_model.as_ref().unwrap_or(&self.model);
+        Some(
+            Sha256::new()
+                .chain_update(operation)
+                .chain_update(recipient.as_bytes())
+                .finalize()
+                .into(),
+        )
+    }
+}
+
 pub(in crate::infrastructure::login) struct Preparing {
     job: Job,
     target: Target,
@@ -76,7 +95,7 @@ pub(in crate::infrastructure::login) struct Running {
     process: Live,
     native: Option<String>,
     decision: Option<(u64, bool)>,
-    permitted_read: Option<u64>,
+    permitted_tool: Option<u64>,
     checking: Option<Pin<Box<dyn Future<Output = bool> + Send + Sync>>>,
     touched: Instant,
     stopping: Option<Instant>,
@@ -931,7 +950,7 @@ impl Preparing {
             process: live,
             native: None,
             decision: None,
-            permitted_read: None,
+            permitted_tool: None,
             checking: None,
             touched: Instant::now(),
             stopping: None,
@@ -1310,18 +1329,21 @@ impl Running {
             tx.rollback().await?;
             return self.unknown(store, clock).await;
         }
-        // A server-owned sandbox read is the only optional gate. Serialize its
+        // Only server-owned gates carry an operation fingerprint. Serialize the
         // durable attempt and launch with revocation under the service mutex.
         if let Event::Approval {
-            key, allow: true, ..
+            key,
+            allow: true,
+            optional: Some(fingerprint),
+            ..
         } = &event
             && !stop
             && state == "running"
             && self.native.is_some()
             && self.stopping.is_none()
             && self.decision.is_none()
-            && self.permitted_read.is_none()
-            && let Some(path) = self.optional_read(*key)
+            && self.permitted_tool.is_none()
+            && let Some(fingerprint) = self.target.action_fingerprint(fingerprint)
             && super::super::read_grants::attempt(
                 &mut tx,
                 super::super::read_grants::Attempt {
@@ -1329,14 +1351,15 @@ impl Running {
                     login: &self.job.login,
                     command: &self.job.command,
                     ordinal: *key,
-                    path,
+                    path: self.optional_read(*key),
+                    fingerprint: &fingerprint,
                     now,
                 },
             )
             .await?
         {
             commit(tx).await?;
-            self.permitted_read = Some(*key);
+            self.permitted_tool = Some(*key);
             if self.process.decide(*key, true).await.is_err() {
                 return self.unknown(store, clock).await;
             }

@@ -3,9 +3,15 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Usage } from "./DisplayPanel";
 import { readFileSync } from "node:fs";
-import { historicalUsage } from "./display";
+import { approvalKind, historicalUsage, hostAccess } from "./display";
 import { test, expect } from "vitest";
-import { parseDisplay, composition } from "./display";
+import {
+  parseDisplay,
+  composition,
+  withContext,
+  runMetrics,
+  contextPercent,
+} from "./display";
 
 test("versioned adapter readings preserve scopes and disappear on a stale binding", () => {
   const samples: Record<string, { items: Record<string, unknown>[] }> =
@@ -198,4 +204,97 @@ test("thinking is optional, bounded and independent of the metric counters", () 
   ]) {
     expect(parse({ thinking: { ...thinking, ...invalid } })).toBeUndefined();
   }
+});
+
+test("session metrics recover native usage without crossing bindings or double-counting totals", () => {
+  const count = {
+    key: "usage.output",
+    kind: "metric" as const,
+    scope: "turn" as const,
+    turnId: "new",
+    source: "native" as const,
+    value: 24,
+    text: "",
+    unit: "tokens",
+    windowMs: undefined,
+  };
+  const end = {
+    turnId: "new",
+    type: "turn.completed",
+    timestamp: "2026-11-12T10:00:03Z",
+    binding: "b",
+    usage: [count],
+  };
+  const history = [
+    { ...end, turnId: "other", binding: "a" },
+    { ...end, turnId: "old", usage: [{ ...count, turnId: "old", value: 0 }] },
+    { ...end, type: "turn.started", timestamp: "2026-11-12T10:00:00Z" },
+    end,
+  ];
+  const { items, count: n, sums } = runMetrics(undefined, "b", history);
+  expect(n).toBe(2);
+  expect(sums.map((i) => i.value)).toEqual([24]);
+  expect(items.find((i) => i.key === "rate.elapsed")?.value).toBe(8);
+  expect(
+    runMetrics(undefined, "a", history).items.some(
+      (i) => i.key === "rate.elapsed",
+    ),
+  ).toBe(false);
+  const live = {
+    items: [
+      count,
+      { ...count, turnId: "", scope: "binding" as const, value: 71 },
+    ],
+    coverage: undefined,
+    serial: 1,
+  };
+  expect(
+    runMetrics(live, "b", history)
+      .items.filter((i) => i.key === count.key)
+      .map((i) => i.value),
+  ).toEqual([24, 71]);
+  expect(runMetrics(undefined, "b", [{ ...end, usage: [] }, end]).sums).toEqual(
+    [],
+  );
+  expect(contextPercent(0.534)).toBe("0.5%");
+  expect(contextPercent(0.002)).toBe("<0.1%");
+  expect(contextPercent(0)).toBe("0%");
+});
+
+test("an idle capability pair fills a missing graph without combining different snapshots", () => {
+  const empty = runMetrics(undefined, "b", []);
+  const current = withContext(empty, { used: 0, limit: 700 });
+  expect(current.items.map((i) => i.value)).toEqual([0, 700]);
+  expect(withContext(current, { used: 2, limit: 5 })).toBe(current);
+  expect(withContext(empty, { used: 10, limit: 5 })).toBe(empty);
+});
+
+test("approval titles use the operation, never the Pi workspace name", () => {
+  for (const timeout of ["", " (120 s)"]) {
+    expect(
+      approvalKind(
+        "Pi · read\nRun with workspace write access" +
+          timeout +
+          "\n$ pwd\nTool results are sent to this model.",
+      ),
+    ).toBe("command");
+  }
+  expect(approvalKind("Pi · bash\nRead notes")).toBe("read");
+  expect(approvalKind("Pi · read\nCreate a\n$ x")).toBe("edit");
+  expect(approvalKind("Pi · edit\nUnsupported")).toBe("tool");
+  expect(approvalKind("RPi · bash\n{}")).toBe("command");
+  expect(approvalKind("Codex · command\nread\npwd")).toBe("command");
+});
+
+test("host access warnings survive command and tool classification", () => {
+  for (const tool of ["bash", "grep", "mcp__atlas__color"]) {
+    const text =
+      "RPi · " +
+      tool +
+      "\n{}\nHost access · Can reach files outside the project, external services and the network.";
+    expect(approvalKind(text)).toBe(tool === "bash" ? "command" : "tool");
+    expect(hostAccess(text)).toBe(true);
+  }
+  expect(hostAccess("Pi · read\nHost access · extension")).toBe(true);
+  expect(hostAccess("RPi · read\n{}")).toBe(false);
 });
