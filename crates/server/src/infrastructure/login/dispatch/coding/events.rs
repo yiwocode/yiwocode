@@ -120,6 +120,15 @@ impl Running {
             }
             Event::Thinking(signal) => {
                 if self.stopping.is_none() {
+                    if self.thinking.opens_block(&signal) {
+                        let after = sqlx::query_scalar::<_, i64>(
+                            "SELECT last_seq FROM sessions WHERE session_id=?",
+                        )
+                        .bind(&sid)
+                        .fetch_one(&mut **tx)
+                        .await?;
+                        self.thinking.mark_block(after);
+                    }
                     self.thinking.apply(signal);
                 }
                 return Ok(Some(false));

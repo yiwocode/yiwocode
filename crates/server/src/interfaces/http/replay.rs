@@ -174,6 +174,19 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
         json!({"serverId":recovery.server,"sessionId":id,"epoch":EPOCH,"throughSeq":recovery.high});
     if recovery.display.is_some() {
         result["display"] = super::display::frame(&recovery)?;
+        // Keep the negotiated display frame unchanged for strict v1 readers.
+        // Only annotate the very same authorized private HTTP snapshot.
+        if matches!(&recovery.data, Data::Snapshot { .. })
+            && let Some(t) = recovery.display.as_ref().and_then(|d| d.thinking.as_ref())
+            && !t.blocks.is_empty()
+            && t.blocks.iter().all(|b| b.after <= recovery.high)
+        {
+            result["thinkingBlocks"] = json!({
+                "turnId":t.turn,
+                "revision":t.revision,
+                "parts":t.blocks.iter().map(|b| json!({"afterSeq":b.after,"offset":b.offset})).collect::<Vec<_>>()
+            });
+        }
     }
     match recovery.data {
         Data::Events { after, items } => {

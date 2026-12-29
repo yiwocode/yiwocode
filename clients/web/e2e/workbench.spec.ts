@@ -1230,7 +1230,8 @@ test("host setup rechecks sign-in and remembers the agent without creating a ses
       await page.locator(".sections").getByText("Agent 与模型").click();
     };
     await open();
-    await page.locator(".agentGrid button").filter({ hasText: "RPi" }).click();
+    await page.locator(".agentHub .primary").click();
+    await page.locator(".modal .option").filter({ hasText: "RPi" }).click();
     const setup = page.getByRole("dialog").filter({ hasText: "worker" });
     await expect(setup).toContainText("lin");
     await expect(setup.locator("code")).toContainText("auth login");
@@ -1243,7 +1244,8 @@ test("host setup rechecks sign-in and remembers the agent without creating a ses
     await expect(recheck).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(setup).toHaveCount(0);
-    await page.locator(".agentGrid button").filter({ hasText: "RPi" }).click();
+    await page.locator(".agentHub .primary").click();
+    await page.locator(".modal .option").filter({ hasText: "RPi" }).click();
     await expect(setup.locator("code")).toContainText("auth login");
     ok = true;
     await recheck.click();
@@ -1953,6 +1955,8 @@ test("host defaults follow the global agent without a preferred model", async ({
         json: {
           ...native,
           provider: "claude",
+          composer: { ...native.composer, profileSlots: false },
+          canManage: true,
           models: [
             {
               id: "claude-sonnet-4-6",
@@ -1966,8 +1970,9 @@ test("host defaults follow the global agent without a preferred model", async ({
     );
     await page.locator("#nav footer .navitem").last().click();
     await page.locator("#settings nav").getByText("Agent 与模型").click();
+    await page.locator(".agentHub .primary").click();
     await page
-      .locator(".agentGrid button")
+      .locator(".modal .option")
       .filter({ hasText: "Claude Code" })
       .click();
     await page.getByRole("button", { name: "添加并设为默认" }).click();
@@ -1975,17 +1980,24 @@ test("host defaults follow the global agent without a preferred model", async ({
     await expect(page.getByLabel("默认 Agent", { exact: true })).toHaveValue(
       "claude",
     );
-    const rows = page.locator(".projectProfiles .pref");
+    await expect(page.getByLabel("默认模型", { exact: true })).toHaveValue(
+      "claude-sonnet-4-6",
+    );
     await expect(
-      rows.filter({ hasText: "Claude Code" }).getByText("当前默认"),
+      page.locator(".projectProfiles").getByText("连接配置", { exact: true }),
+    ).toHaveCount(0);
+    const rows = page.locator(".agentHub .option");
+    await expect(page.locator(".projectProfiles .pref .accent")).toHaveCount(0);
+    await expect(
+      rows.filter({ hasText: "Claude Code" }).getByText("新会话默认使用"),
     ).toHaveCount(1);
     await expect(
-      rows.filter({ hasText: "Codex" }).getByText("设为默认"),
-    ).toHaveCount(1);
+      rows.filter({ hasText: "Codex" }).getByText("新会话默认使用"),
+    ).toHaveCount(0);
     const select = page.getByLabel("默认 Agent", { exact: true });
     await select.selectOption("codex");
     await expect(
-      rows.filter({ hasText: "Codex" }).getByText("当前默认"),
+      rows.filter({ hasText: "Codex" }).getByText("新会话默认使用"),
     ).toHaveCount(1);
     await page
       .locator(".agentHub .option")
@@ -1996,7 +2008,7 @@ test("host defaults follow the global agent without a preferred model", async ({
       .getByRole("button", { name: "设为默认", exact: true })
       .click();
     await expect(
-      rows.filter({ hasText: "Claude Code" }).getByText("当前默认"),
+      rows.filter({ hasText: "Claude Code" }).getByText("新会话默认使用"),
     ).toHaveCount(1);
     await expect(select).toHaveValue("claude");
     await expect(page.getByLabel("默认模型", { exact: true })).toHaveValue(
@@ -2408,12 +2420,25 @@ test("queued turns keep a single connected answer and live context hints", async
     append("message.delta", { text: "queued request" }, "question");
     append("message.completed", {}, "question");
     append("tool.started", { name: "Command" }, "tool");
-    append("tool.delta", { text: "directory" }, "tool");
+    append(
+      "tool.delta",
+      { text: '{"log":"first\\nsecond","count":3}' },
+      "tool",
+    );
     append("tool.completed", { exitCode: 0 }, "tool");
     append("message.started", { role: "assistant" }, "answer");
-    append("message.delta", { text: "queued reply" }, "answer");
+    append("message.delta", { text: "queued " }, "answer");
+    // Cross two backfill pages and the 128-delta coalescing limit.
+    const middle = "x".repeat(144);
+    for (const text of middle) append("message.delta", { text }, "answer");
+    const reply = "queued " + middle + "reply";
+    append("message.delta", { text: "reply" }, "answer");
     append("message.completed", {}, "answer");
-    let serial = 0;
+    let serial = 0,
+      indexed = true,
+      trailing = false,
+      more = false;
+    const finish = events.length;
     const meta = {
       serverId: auth.serverId,
       sessionId: sid,
@@ -2429,24 +2454,27 @@ test("queued turns keep a single connected answer and live context hints", async
       value: 200000,
     };
     let items = [capacity];
-    await page.route("**/events?*", (r) =>
-      r.fulfill({
+    await page.route("**/events?*", (r) => {
+      const query = new URL(r.request().url()).searchParams;
+      const after = Number(query.get("afterSeq"));
+      const items = events.slice(after, after + Number(query.get("limit")));
+      return r.fulfill({
         json: {
           ...meta,
+          throughSeq: after + items.length,
           highSeq: events.length,
-          items: events.slice(
-            Number(new URL(r.request().url()).searchParams.get("afterSeq")),
-          ),
+          items,
         },
-      }),
-    );
+      });
+    });
     await page.route("**/snapshot*", (r) =>
       r.fulfill({
         json: {
           ...meta,
           binding,
-          revision: 2,
-          activeTurn: { turnId, state: "running", attribution },
+          throughSeq: events.length,
+          revision: more ? 4 : events.length > finish ? 3 : 2,
+          activeTurn: more ? null : { turnId, state: "running", attribution },
           openItems: [],
           recentItems: [
             {
@@ -2462,10 +2490,42 @@ test("queued turns keep a single connected answer and live context hints", async
               itemId: "answer",
               kind: "message",
               role: "assistant",
-              text: "queued reply",
+              text: reply,
               attribution,
             },
+            ...(more
+              ? [
+                  {
+                    turnId,
+                    itemId: "steer",
+                    kind: "message",
+                    role: "user",
+                    text: "follow-up",
+                    attribution,
+                  },
+                  {
+                    turnId,
+                    itemId: "second",
+                    kind: "message",
+                    role: "assistant",
+                    text: "next item",
+                    attribution,
+                  },
+                ]
+              : []),
           ],
+          thinkingBlocks: indexed
+            ? {
+                turnId,
+                revision: serial + 1,
+                parts: [
+                  { offset: 0, afterSeq: 5 },
+                  { offset: 9, afterSeq: 8 },
+                  { offset: 24, afterSeq: 130 },
+                  ...(trailing ? [{ offset: 30, afterSeq: finish }] : []),
+                ],
+              }
+            : undefined,
           display: {
             kind: "display",
             type: "display.updated",
@@ -2477,8 +2537,10 @@ test("queued turns keep a single connected answer and live context hints", async
             items,
             thinking: {
               turnId,
-              status: "ended",
-              text: "queued thought",
+              status: trailing && !more ? "active" : "ended",
+              text:
+                "第一段\nqueued thought\nthird" +
+                (trailing ? "\nlast phase" : ""),
               revision: serial,
               limited: false,
             },
@@ -2492,12 +2554,28 @@ test("queued turns keep a single connected answer and live context hints", async
     await expect(answer.locator(".agent ~ .stream ~ .trace")).toContainText(
       "运行命令",
     );
-    await expect(answer.locator(".trace ~ [data-item]")).toContainText(
-      "queued reply",
-    );
+    await expect(answer.locator(".trace ~ [data-item]")).toContainText([
+      "queued",
+      "reply",
+    ]);
     await expect(page.locator(".conversation > .banner")).toContainText(
       "已派发排队消息",
     );
+    const peeks = answer.locator(".stream.settled .peek");
+    await expect(peeks).toHaveCount(3);
+    await expect(
+      answer.locator(".trace ~ .stream ~ [data-item] + .stream + [data-item]"),
+    ).toContainText("reply");
+    await peeks.first().click();
+    await expect(answer.locator(".flowBody")).toHaveText("第一段");
+    await peeks.nth(1).click();
+    await expect(answer.locator(".flowBody")).toHaveText([
+      "第一段",
+      "queued thought",
+    ]);
+    await peeks.first().click();
+    await expect(answer.locator(".flowBody")).toHaveText("queued thought");
+    await peeks.nth(1).click();
     const hint = page.locator("#tip"),
       meter = page.locator(".runDetails");
     await meter.locator(".meter").hover();
@@ -2530,5 +2608,86 @@ test("queued turns keep a single connected answer and live context hints", async
       page.locator(".conversation .user ~ .answer .agent"),
     ).toHaveCount(1);
     await expect(page.locator(".answer .trace")).toHaveCount(1);
+    await expect(peeks).toHaveCount(3);
+    await expect(
+      answer.locator(".trace ~ [data-item]").last().locator(".markdown"),
+    ).toHaveText(middle.slice(120) + "reply");
+    await page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"]);
+    async function actions(text: string) {
+      const editor = page.locator(".box textarea").first();
+      await page.getByRole("button", { name: "复制回答", exact: true }).click();
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe(text);
+      await page
+        .getByRole("button", { name: "引用到输入框", exact: true })
+        .click();
+      await expect(editor).toHaveValue(
+        text
+          .split("\n")
+          .map((v) => "> " + v)
+          .join("\n") + "\n",
+      );
+      await editor.fill("");
+    }
+    trailing = true;
+    const live = answer.locator(".stream:not(.settled)");
+    await expect(live).toHaveCount(1);
+    append("queue.cancelled", { entryId: "q2", revision: 3 });
+    await expect(
+      answer.locator(".stream:not(.settled) + .banner"),
+    ).toContainText("排队消息已撤回");
+    await expect(live).toHaveCount(1);
+    await page.reload();
+    await expect(
+      answer.locator(".stream:not(.settled) + .banner"),
+    ).toContainText("排队消息已撤回");
+    more = true;
+    append("message.started", { role: "user" }, "steer");
+    append("message.delta", { text: "follow-up" }, "steer");
+    append("message.completed", {}, "steer");
+    append("message.started", { role: "assistant" }, "second");
+    append("message.delta", { text: "next item" }, "second");
+    append("message.completed", {}, "second");
+    append("turn.completed", { revision: 4 });
+    await expect(
+      page.locator(".user[data-item=steer] + .answer"),
+    ).toContainText("next item");
+    await expect(answer.locator(".agent")).toHaveCount(1);
+    await expect(peeks).toHaveCount(4);
+    await actions(reply + "\n\nnext item");
+    indexed = false;
+    await expect(peeks).toHaveCount(1);
+    await actions(reply + "\n\nnext item");
+    await page.locator(".thinkPref").click();
+    await expect(page.locator(".menu .option")).toHaveCount(3);
+    await expect(page.locator(".menu button")).toHaveCount(3);
+    await page.keyboard.press("Escape");
+    await meter.click();
+    await expect(page.locator(".runtimeExtras")).toBeVisible();
+    await expect(page.locator(".runtimeExtras")).not.toContainText("思考显示");
+    await page.getByRole("button", { name: "输出", exact: true }).click();
+    const terminal = page.locator(".executionBody");
+    await expect(terminal).toContainText(/first\s+second/);
+    await page.getByText("查看原文", { exact: true }).click();
+    await expect(terminal).toContainText("first\\nsecond");
+    await page.getByText("格式化", { exact: true }).click();
+    await expect(terminal).toContainText(/first\s+second/);
+    const thread = page.locator(".thread .entry").first();
+    const rect = (await thread.boundingBox())!;
+    await thread.click({ button: "right", position: { x: 80, y: 12 } });
+    const menu = page.locator(".menu");
+    await expect(menu).toBeVisible();
+    await expect
+      .poll(async () => Math.round((await menu.boundingBox())!.x))
+      .toBe(Math.round(rect.x + 80));
+    await page.keyboard.press("Escape");
+    await page.locator(".account").click();
+    await expect(
+      menu.locator(".option").first().locator(".accent"),
+    ).toHaveCount(1);
+    await expect(menu).toContainText("切换明暗主题");
   });
 });

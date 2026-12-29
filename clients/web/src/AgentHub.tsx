@@ -114,21 +114,6 @@ export function AgentHub() {
           <Icon name="more" />
         </button>
       ))}
-      {other.length > 0 && (
-        <>
-          <h4>{msg(t, "agents.available")}</h4>
-          <div className="agentGrid">
-            {other.map((p) => (
-              <button key={p} className="border" onClick={() => show(p)}>
-                <Glyph provider={p} tiny />
-                {agentNames[p]}
-                {spacer}
-                <Icon name="plus" />
-              </button>
-            ))}
-          </div>
-        </>
-      )}
       <p className="small mute">{msg(t, "agents.notice")}</p>
       {adding && (
         <Popup close={() => add(false)} title={msg(t, "agents.add")}>

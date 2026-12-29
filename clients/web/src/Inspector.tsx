@@ -1,4 +1,3 @@
-import { ThinkingChoices } from "./Models";
 import { msg, type Copy } from "./i18n";
 import { errorHint } from "./locale";
 import { executionLog, copyText, printable } from "./Reading";
@@ -535,14 +534,18 @@ function ReviewPanel({
     ["output", msg(t, "displaypanel.output")],
     ["context", msg(t, "inspector.run")],
   ] as const;
-  const tools =
-    panel === "output" && c
-      ? transcript(c.state.messages, c.state.activity).flatMap((row) =>
-          "tool" in row ? [row.tool] : [],
-        )
-      : [];
-  const output =
-    panel === "output" ? executionLog(tools, t, c?.state.active) : "";
+  const [rawOutput, setRawOutput] = useState(false);
+  const { original, formatted } = useMemo(() => {
+    if (panel !== "output" || !c) return { original: "", formatted: "" };
+    const tools = transcript(c.state.messages, c.state.activity).flatMap(
+      (row) => ("tool" in row ? [row.tool] : []),
+    );
+    return {
+      original: executionLog(tools, t, c.state.active, true),
+      formatted: executionLog(tools, t, c.state.active),
+    };
+  }, [panel, c?.state.messages, c?.state.activity, c?.state.active, t]);
+  const output = rawOutput ? original : formatted;
   const [plan, setPlan] = useState<git.Plan>(),
     [commit, write] = useState<string>();
   function preview(next?: git.Plan) {
@@ -860,11 +863,24 @@ function ReviewPanel({
               {spacer}
               {c?.state.active && <i className="spin" />}
               {activityLabel(c?.state.active?.state, t)}
-              {output && (
+              {original !== formatted && (
+                <button
+                  className="border small"
+                  onClick={() => setRawOutput(!rawOutput)}
+                >
+                  {msg(t, rawOutput ? "reading.formatted" : "reading.original")}
+                </button>
+              )}
+              {original && (
                 <Tool
                   icon="copy"
-                  label={msg(t, "reading.copyOutput")}
-                  onClick={() => copyText(output, t)}
+                  label={msg(
+                    t,
+                    original !== formatted
+                      ? "reading.copyOriginal"
+                      : "reading.copyOutput",
+                  )}
+                  onClick={() => copyText(original, t)}
                 />
               )}
             </div>
@@ -2448,10 +2464,6 @@ export function RunReadings({
         <Metrics c={c} literal={literal} t={t} />
       </div>
       <div className="inspectBlock runtimeExtras">
-        <details>
-          <summary>{msg(t, "actions.thinkingDisplay")}</summary>
-          <ThinkingChoices />
-        </details>
         <details>
           <summary>{msg(t, "inspector.sessionAndSynchronization")}</summary>
           {c.state.native && (

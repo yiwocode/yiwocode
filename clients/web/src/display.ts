@@ -134,11 +134,71 @@ function parseThinking(raw: unknown) {
   } as const;
 }
 
+export type Thought = ReturnType<typeof parseThinking>;
+
+// Offsets describe the same authorized replacement, never previous snapshots.
+// An offset precedes the separator that preserves the v1 aggregate text.
+function splitThought(data: Thought, raw: unknown, through: number) {
+  const index = record(raw);
+  fields(index, ["turnId", "revision", "parts"]);
+  const parts = index.parts;
+  valid(
+    index.turnId === data.turnId &&
+      index.revision === data.revision &&
+      Array.isArray(parts) &&
+      parts.length > 0 &&
+      parts.length <= 128,
+  );
+  const bytes = new TextEncoder().encode(data.text);
+  let prior = -1,
+    seq = 0;
+  const markers = parts.map((item) => {
+    const v = record(item);
+    fields(v, ["offset", "afterSeq"]);
+    const { offset, afterSeq } = v;
+    valid(
+      typeof afterSeq === "number" &&
+        Number.isSafeInteger(afterSeq) &&
+        afterSeq >= seq &&
+        afterSeq <= through,
+    );
+    valid(
+      typeof offset === "number" &&
+        Number.isSafeInteger(offset) &&
+        offset > prior &&
+        offset <= bytes.length,
+    );
+    valid(
+      prior < 0
+        ? offset === 0
+        : offset === bytes.length || bytes[offset] === 10,
+    );
+    prior = offset;
+    seq = afterSeq;
+    return { offset, afterSeq };
+  });
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  return markers.map(({ offset, afterSeq }, i) => {
+    const end = markers[i + 1]?.offset;
+    const text = decoder.decode(bytes.subarray(offset ? offset + 1 : 0, end));
+    return {
+      afterSeq,
+      thought: {
+        ...data,
+        text,
+        status: end === undefined ? data.status : ("ended" as const),
+        limited: end === undefined && data.limited,
+      },
+    };
+  });
+}
+
 export function parseDisplay(
   raw: unknown,
   sid: string,
   binding: string,
   through: number,
+  blocks?: unknown,
 ) {
   if (raw === undefined) return;
   try {
@@ -192,7 +252,18 @@ export function parseDisplay(
     );
     const thinking =
       data.thinking === undefined ? undefined : parseThinking(data.thinking);
-    return { serial, items, coverage, ...(thinking && { thinking }) };
+    valid(blocks === undefined || thinking);
+    const phases =
+      thinking && blocks !== undefined
+        ? splitThought(thinking, blocks, through)
+        : undefined;
+    return {
+      serial,
+      items,
+      coverage,
+      ...(thinking && { thinking }),
+      ...(phases && { phases }),
+    };
   } catch (error) {
     if (!(error instanceof Failure)) throw error;
     // Reject the full projection without interrupting the conversation.

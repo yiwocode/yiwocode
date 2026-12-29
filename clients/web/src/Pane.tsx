@@ -1292,11 +1292,15 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     if (d.peer) detail(true);
     else d.showPanel("context");
   }
+  const signal =
+    !state.active || state.active.turnId === c.display?.thinking?.turnId
+      ? c.display?.thinking
+      : undefined;
+  const phases = signal ? c.display?.phases : undefined;
   const rows = useMemo(
-    () => transcript(state.messages, state.activity),
-    [state.messages, state.activity],
+    () => transcript(state.messages, state.activity, phases),
+    [state.messages, state.activity, phases],
   );
-  const signal = c.display?.thinking;
   const sending =
     submitted &&
     !submitted.compact &&
@@ -1331,14 +1335,23 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     }
     const replies = new Map<
       string,
-      { first: (typeof state.messages)[number]; last: number; text: string[] }
+      {
+        first: (typeof state.messages)[number];
+        last: number;
+        text: Map<string, string>;
+      }
     >();
     rows.forEach((row, i) => {
       if (!("message" in row) || row.message.role === "user") return;
       const m = row.message;
-      const reply = replies.get(m.turnId) ?? { first: m, last: i, text: [] };
+      const reply = replies.get(m.turnId) ?? {
+        first: m,
+        last: i,
+        text: new Map<string, string>(),
+      };
       reply.last = i;
-      reply.text.push(m.text);
+      // Presentation boundaries never add whitespace to the original item.
+      reply.text.set(m.itemId, (reply.text.get(m.itemId) ?? "") + m.text);
       replies.set(m.turnId, reply);
     });
     const content = rows.map((row, i) => {
@@ -1347,7 +1360,8 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         const m = row.message;
         const binding = m.source?.split(" · ")[3];
         const reply = replies.get(m.turnId);
-        const whole = reply?.last === i ? reply.text.join("\n\n") : "";
+        const whole =
+          reply?.last === i ? [...reply.text.values()].join("\n\n") : "";
         const receipt = saved.receipts.get(m.turnId);
         return m.role === "user" ? (
           <div key={k} data-item={m.itemId} data-seq={row.seq} className="user">
@@ -1571,6 +1585,36 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     let turn: string | undefined;
     let parts: ReactNode[] = [];
     let trace: ReactNode[] | undefined;
+    const blocks =
+      phases ?? (signal ? [{ afterSeq: -1, thought: signal }] : []);
+    let nextBlock = 0;
+    function insertThinking(before: number) {
+      while (
+        turn === signal?.turnId &&
+        nextBlock < blocks.length &&
+        blocks[nextBlock]!.afterSeq < before
+      ) {
+        const { thought } = blocks[nextBlock]!;
+        trace = undefined;
+        const timing = saved.data.elapsed;
+        parts.push(
+          <Thinking
+            key={"thinking-" + nextBlock}
+            data={thought}
+            elapsed={
+              timing?.turnId === thought.turnId
+                ? timing.durations
+                  ? (timing.durations[nextBlock] ?? undefined)
+                  : nextBlock === 0
+                    ? timing.seconds
+                    : undefined
+                : undefined
+            }
+          />,
+        );
+        nextBlock++;
+      }
+    }
     function begin(id: string, source?: string, at?: string) {
       if (turn === id) return;
       turn = id;
@@ -1628,12 +1672,25 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                   {printable(identity)}
                 </details>
               )}
-              {signal?.turnId === id && <Thinking key={id} c={c} />}
             </>
           )}
           {parts}
         </article>,
       );
+    }
+    // A queue notice or a live user message can interrupt an answer
+    // before the next assistant delta. Flush the earlier blocks first.
+    function placeAnchored(before: number) {
+      const marker = blocks[nextBlock];
+      if (
+        signal &&
+        marker &&
+        marker.afterSeq >= 0 &&
+        marker.afterSeq < before
+      ) {
+        begin(signal.turnId);
+        insertThinking(before);
+      }
     }
     rows.forEach((row, i) => {
       const node = content[i];
@@ -1646,11 +1703,17 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
             : "event" in row
               ? row.event
               : row.agent;
+      placeAnchored(row.seq);
       if ("event" in row && row.event.type === "queue.dispatched") {
         // Queue dispatch precedes turn.started and the user's message.
         // It is a delivery notice, never the first fragment of an answer.
         rendered.push(node);
         turn = undefined;
+        return;
+      }
+      if (!item.turnId && turn && turn === signal?.turnId) {
+        trace = undefined;
+        parts.push(node);
         return;
       }
       if (!item.turnId || ("message" in row && row.message.role === "user")) {
@@ -1659,6 +1722,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         return;
       }
       begin(item.turnId, item.source ?? undefined, row.timestamp ?? undefined);
+      insertThinking(row.seq);
       if ("tool" in row) {
         if (!trace) {
           trace = [];
@@ -1682,6 +1746,8 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
       !sending
     )
       begin(current);
+    if (!sending) placeAnchored(Infinity);
+    insertThinking(Infinity);
     return rendered;
   }, [
     rows,
@@ -3555,11 +3621,7 @@ function Composer({
             restore={input.current}
           >
             {open.name === "thinking" ? (
-              <ThinkingMenu
-                close={close}
-                agent={provider && agentNames[provider]}
-                signal={signal}
-              />
+              <ThinkingMenu close={close} />
             ) : open.name === "attach" ? (
               <>
                 <Option
