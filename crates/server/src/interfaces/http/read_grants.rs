@@ -23,19 +23,25 @@ pub(super) fn change(session: &str, data: &[u8]) -> Result<Change> {
     let scope = match (input.mode.as_str(), input.approval_id) {
         ("ask", None) => Scope::Ask,
         ("workspace", None) => Scope::Workspace,
-        ("file", Some(id)) => {
+        ("automatic", None) => Scope::Automatic,
+        (mode @ ("file" | "action"), Some(id)) => {
             let key = hex(&random::<16>()?);
             let body = json!({"kind":"command","version":1,"type":"approval.respond","id":key,
                 "sessionId":session,"expectedRevision":input.expected_revision,
                 "payload":{"approvalId":id,"decision":"allow"}});
-            Scope::File(crate::interfaces::commands::decode(
+            let submission = crate::interfaces::commands::decode(
                 Route::Http {
                     version: 1,
                     session_id: session,
                     idempotency_key: Some(&key),
                 },
                 body.to_string().as_bytes(),
-            )?)
+            )?;
+            if mode == "file" {
+                Scope::File(submission)
+            } else {
+                Scope::Action(submission)
+            }
         }
         _ => return Err(InvalidArgument),
     };
@@ -53,6 +59,7 @@ pub(super) fn change(session: &str, data: &[u8]) -> Result<Change> {
 pub(super) fn response(id: &str, current: Access) -> Reply {
     Reply::new(json!({"sessionId":id,"bindingId":current.binding,"revision":current.revision,
         "version":current.version,"policy":current.policy,"acl":current.acl,"project":current.project,
+        "actions":current.actions,"automatic":current.automatic,"action":current.action,"optional":current.optional,
         "enabled":current.enabled,"file":current.file,"workspace":current.workspace,"pending":current.pending}).to_string())
 }
 

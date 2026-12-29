@@ -188,6 +188,7 @@ fn inspect(reader: &Workspace, name: &str, args: &Value) -> Option<(Option<Arc<F
 
 pub(super) fn preview(call: &Call, reader: Workspace) -> Inspection {
     let key = call.ordinal.into();
+    let operation = call.args.to_string();
     let name = call.name.clone();
     let args = call.args.clone();
     Box::pin(async move {
@@ -209,7 +210,10 @@ pub(super) fn preview(call: &Call, reader: Workspace) -> Inspection {
                 false,
             ),
         };
-        Ok((file, Event::Approval { key, detail, allow }))
+        Ok((
+            file,
+            Event::tool_approval(key, detail, allow, operation.as_bytes()),
+        ))
     })
 }
 

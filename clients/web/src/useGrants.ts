@@ -11,11 +11,15 @@ type Policy = {
   acl: number;
   project: number;
   enabled: boolean;
+  actions: boolean;
+  automatic: boolean;
+  action: string | null;
+  optional: string | null;
   file: string | null;
   workspace: boolean;
   pending: string | null;
 };
-type Mode = "ask" | "workspace" | "file";
+type Mode = "ask" | "workspace" | "file" | "automatic" | "action";
 
 function parse(data: Record<string, unknown>, state: Snapshot): Policy {
   const {
@@ -28,6 +32,10 @@ function parse(data: Record<string, unknown>, state: Snapshot): Policy {
     file,
     workspace,
     pending,
+    actions = false,
+    automatic = false,
+    action = null,
+    optional = null,
   } = data;
   if (
     data.sessionId !== state.sid ||
@@ -40,6 +48,13 @@ function parse(data: Record<string, unknown>, state: Snapshot): Policy {
     ![version, revision, policy, project, acl].every(
       (n) => Number.isSafeInteger(n) && n >= 0,
     ) ||
+    typeof actions !== "boolean" ||
+    typeof automatic !== "boolean" ||
+    !(action === null || typeof action === "string") ||
+    !(optional === null || typeof optional === "string") ||
+    ((automatic || action !== null) &&
+      (!actions || workspace || file !== null)) ||
+    (automatic && action !== null) ||
     typeof enabled !== "boolean" ||
     typeof workspace !== "boolean" ||
     !(file === null || typeof file === "string") ||
@@ -60,8 +75,80 @@ function parse(data: Record<string, unknown>, state: Snapshot): Policy {
     file,
     workspace,
     pending,
+    actions,
+    automatic,
+    action,
+    optional,
   };
 }
+async function update(
+  user: Identity,
+  state: Snapshot,
+  current: Policy,
+  mode: Mode,
+) {
+  const { sid, bindingId, revision, controls } = state;
+  const { version, policy, project, acl } = current;
+  if (
+    current.sid !== sid ||
+    current.bindingId !== bindingId ||
+    current.revision !== revision
+  )
+    throw new Failure(409);
+  const next = parse(
+    await request(
+      "sessions/" + sid + "/read-grants",
+      user,
+      {
+        mode,
+        expectedRevision: revision,
+        version,
+        policy,
+        project,
+        acl,
+        bindingId,
+        ...((mode === "file" || mode === "action") && {
+          approvalId: controls.approval,
+        }),
+      },
+      crypto.randomUUID(),
+      { method: "PUT", editRevision: null },
+    ),
+    state,
+  );
+  if (next.version !== version + 1 || (mode === "automatic" && !next.automatic))
+    throw new Failure(0);
+  return next;
+}
+
+export async function authorizeNew(
+  user: Identity,
+  state: Snapshot,
+  signal: AbortSignal,
+) {
+  const current = parse(
+    await request(
+      "sessions/" + state.sid + "/read-grants",
+      user,
+      undefined,
+      undefined,
+      undefined,
+      signal,
+    ),
+    state,
+  );
+  if (
+    signal.aborted ||
+    !current.actions ||
+    current.version !== 0 ||
+    state.active ||
+    state.through ||
+    current.revision !== state.revision
+  )
+    throw new Failure(409);
+  await update(user, state, current, "automatic");
+}
+
 export function useGrants(
   user: Identity,
   state: Snapshot,
@@ -85,7 +172,9 @@ export function useGrants(
   const enabled =
     (supported !== false && supported !== "waiting") ||
     !!current?.workspace ||
-    !!current?.file;
+    !!current?.file ||
+    !!current?.action ||
+    !!current?.automatic;
   const problem = issue?.scope === scope ? issue.kind : undefined;
   useEffect(() => {
     if (!enabled || busy || problem) return;
@@ -144,26 +233,7 @@ export function useGrants(
     wait(true);
     recordIssue(undefined);
     try {
-      const { version, policy, project, acl } = current;
-      const data = await request(
-        url,
-        user,
-        {
-          mode,
-          expectedRevision: revision,
-          version,
-          policy,
-          project,
-          acl,
-          bindingId,
-          ...(mode === "file" && { approvalId: controls.approval }),
-        },
-        crypto.randomUUID(),
-        { method: "PUT", editRevision: null },
-      );
-      const next = parse(data, state);
-      if (next.version !== version + 1) throw new Failure(0);
-      set(next);
+      set(await update(user, state, current, mode));
     } catch {
       set(undefined);
       recordIssue({ scope, kind: "uncertain" });

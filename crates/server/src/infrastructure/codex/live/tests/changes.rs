@@ -90,6 +90,7 @@ async fn codex_permission_request_can_only_return_an_empty_turn_grant() {
         "permissions":{"network":{"enabled":true,"private":"do-not-forward"},"fileSystem":{"write":["/outside"],"private":"do-not-forward"}}
     }})).await;
     let Event::Approval {
+        optional: None,
         key,
         allow: false,
         detail,
@@ -129,6 +130,7 @@ async fn codex_permission_changes_never_reuse_an_earlier_command_decision() {
         let _ = next(&mut live).await;
         peer.send(req).await;
         let Event::Approval {
+            optional: None,
             key,
             allow: false,
             detail,

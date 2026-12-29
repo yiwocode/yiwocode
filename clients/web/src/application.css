@@ -170,3 +170,496 @@ select {
 .treeReview {
   overflow-wrap: anywhere;
 }
+
+/* Shared surfaces retain the prototype palette and respond to pane width. */
+.pane,
+.modal,
+.menu,
+.settingsBody,
+.inside {
+  --inset: 16px;
+  --rhythm: 12px;
+  --soft-shadow: 0 1px 3px color-mix(in srgb, var(--fg) 5%, transparent);
+}
+:where(.content, .inside, .settingsBody, .decision, .banner, .option, .answer) {
+  overflow-wrap: anywhere;
+}
+:where(.content, .inside, .settingsBody, .pref, .between, .row)
+  > :where(div, p, span, bdi, label, pre) {
+  min-width: 0;
+}
+:where(.settingsBody, .content, .inside) :where(h2, h3, h4, summary) {
+  line-height: 1.45;
+}
+:where(.settingsBody, .content, .inside) :where(p, .info, .banner, .pref p) {
+  line-height: 1.65;
+}
+:where(.settingsBody, .inside, .content)
+  > :is(p, .banner, .field, .cluster, .info, pre, details, section)
+  + :is(p, .banner, .field, .row, .cluster, pre, details, section) {
+  margin-block-start: var(--rhythm);
+}
+:where(.settingsBody, .content, .inside) pre {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:where(.inside, .content, .settingsBody) summary {
+  cursor: pointer;
+  padding-block: 5px;
+}
+:where(.inside, .content, .settingsBody) details[open] > summary {
+  margin-bottom: 6px;
+}
+:where(.content, .settingsBody, .inside) .actions {
+  flex-wrap: wrap;
+}
+:where(.menu, .content, .settingsBody) .option small {
+  line-height: 1.48;
+  margin-top: 3px;
+}
+.menu .option,
+.thread .entry {
+  border-radius: 9px;
+}
+:where(.thread, .menu, .content, .settingsBody, .inside, .box, .meta, .decision)
+  button {
+  transition:
+    color 0.12s ease,
+    background-color 0.12s ease,
+    border-color 0.12s ease;
+}
+:where(.content, .settingsBody, .inside) .field {
+  min-width: 0;
+  max-width: 100%;
+}
+.settingsBody :is(.pref, .introcard) > :first-child {
+  min-width: 0;
+}
+.settingsBody .pref {
+  line-height: 1.5;
+}
+.settingsBody .pref p {
+  max-width: 64ch;
+  line-height: 1.6;
+}
+.settingsBody .sections {
+  padding-block: 8px;
+}
+.settingsBody .between:has(> h3) {
+  flex-wrap: wrap;
+  margin-block: 22px 10px;
+}
+.settingsBody .between > h3 {
+  margin: 0;
+}
+.settingsBody .agentHub > .between:first-child {
+  margin-block-start: 0;
+}
+.agentHub > p {
+  margin-block-start: 6px;
+}
+.latestFragment {
+  text-overflow: ellipsis;
+}
+.settingsBody .agentHub h4 {
+  line-height: 1.5;
+}
+.agentGrid button {
+  padding: 12px 14px;
+  border-radius: 12px;
+}
+.agentHub .option {
+  padding: 11px 12px;
+}
+.projectProfiles > summary {
+  padding-block: 9px;
+}
+:where(.content, .settingsBody, .inside) .banner {
+  padding: 12px 14px;
+  border-radius: 12px;
+}
+:where(.inside, .content) > h3 {
+  margin: 2px 0 14px;
+}
+.inside > .card:not(.readingCard) {
+  padding: 14px;
+}
+.content .info:last-child {
+  margin-bottom: 0;
+}
+.log .answer {
+  line-height: 1.72;
+}
+.answer :is(ul, ol) {
+  padding-inline-start: 1.55em;
+}
+.answer li + li {
+  margin-block-start: 4px;
+}
+.answer :is(h1, h2, h3, h4) {
+  line-height: 1.4;
+  margin: 1.1em 0 0.55em;
+}
+.answer > :first-child {
+  margin-block-start: 0;
+}
+.answer > :last-child {
+  margin-block-end: 0;
+}
+.answer .outlineCode {
+  margin-block: 14px;
+}
+.readingCard {
+  box-shadow: var(--soft-shadow);
+}
+.readingCard > .row + .row {
+  border-block-start: 1px solid var(--line);
+}
+.readingCard bdi {
+  font-variant-numeric: tabular-nums;
+}
+.readingCard summary {
+  font-weight: 500;
+}
+.decision.card {
+  padding: var(--inset);
+  border-radius: 14px;
+  box-shadow: var(--soft-shadow);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.decision .row.strong {
+  font-size: 14px;
+  line-height: 1.5;
+  gap: 9px;
+}
+.decision .strong > svg {
+  flex: none;
+}
+.decision .strong button {
+  font-weight: 400;
+  font-size: 12px;
+  flex: none;
+}
+.approvalTarget {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.decision .approvalTarget {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.decision .cmdPreview {
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  margin: 13px 0;
+  scrollbar-gutter: stable;
+}
+.cmdPreview > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.cmdPreview > code {
+  line-height: 1.6;
+  font: 12.5px/1.65 var(--mono);
+  tab-size: 2;
+}
+.decision .info {
+  margin: 0 0 14px;
+  line-height: 1.7;
+}
+.decision .decide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.decision .decide button {
+  padding: 7px 14px;
+  min-height: 36px;
+  white-space: normal;
+  text-align: start;
+}
+.decision.question .cluster,
+.decision.question textarea {
+  margin-block: 12px 0;
+}
+.decision.question .primary {
+  margin-block-start: 10px;
+}
+.meta {
+  min-width: 0;
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.meta button:first-child {
+  max-width: 27%;
+  min-width: 0;
+}
+.meta .runDetails {
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+.meta .runDetails i,
+.meta .tokenCount {
+  font-variant-numeric: tabular-nums;
+}
+.meta .tokenCount {
+  color: var(--text);
+}
+.meta button:hover .tokenCount {
+  color: inherit;
+}
+.runtime {
+  padding-block: 2px;
+}
+.runtime .runtimeModel {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  line-height: 1.6;
+}
+.runtimeModel b {
+  font-size: 14px;
+}
+.runtimeModel small {
+  overflow-wrap: anywhere;
+}
+.runtimeScope {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.runtime .readout section:not(.miniReadout) {
+  background: var(--bg);
+  box-shadow: var(--soft-shadow);
+  overflow-wrap: anywhere;
+}
+.runtime .readout strong {
+  line-height: 1.5;
+  margin: 0;
+}
+.runtime .sourceNote {
+  font-size: 11px;
+  color: var(--muted);
+  display: block;
+}
+.runtime .miniReadout .sourceNote {
+  width: 100%;
+}
+.runtime .legend {
+  margin-inline: 0;
+  gap: 16px;
+}
+.runtime .legend .between {
+  gap: 8px;
+  line-height: 1.6;
+  flex-wrap: wrap;
+}
+.runtime .legend b {
+  font-weight: 500;
+}
+.runtime .legend .dot {
+  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+  flex: none;
+}
+.runtimeExtras details {
+  margin-top: 4px;
+}
+.runtimeExtras p {
+  margin: 6px 0;
+}
+.runtimeExtras summary {
+  font-weight: 500;
+}
+.runtime .banner {
+  margin: 14px 0;
+}
+.metricOption {
+  padding: 9px 0;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.metricOption label {
+  flex: 1;
+  cursor: pointer;
+}
+.metricOption input {
+  accent-color: var(--ink);
+}
+.metricOption button {
+  min-width: 32px;
+  min-height: 32px;
+}
+[data-run] {
+  container-type: inline-size;
+}
+@container (max-width:640px) {
+  .meta .detailText {
+    display: none;
+  }
+  .meta .runDetails i {
+    display: inline;
+  }
+  .meta button:first-child {
+    max-width: 26%;
+  }
+}
+@container (max-width:480px) {
+  .meta .runDetails {
+    gap: 5px;
+  }
+  .meta .thinkPref span {
+    display: none;
+  }
+  .meta button:first-child {
+    max-width: 29%;
+  }
+  .decision.card {
+    padding: 13px;
+  }
+  .decision .cmdPreview {
+    padding: 10px;
+    gap: 8px;
+  }
+  .decision .decide button {
+    font-size: 13px;
+    padding-inline: 10px;
+    min-height: 40px;
+  }
+}
+@container (max-width:350px) {
+  .runtime .legend {
+    gap: 12px;
+  }
+  .runtime .donut {
+    width: 78px;
+    height: 78px;
+    font-size: 15px;
+  }
+  .meta .runDetails i {
+    display: none;
+  }
+}
+@media (max-width: 650px) {
+  .content,
+  .settingsBody,
+  .inside {
+    --rhythm: 10px;
+  }
+  .content .actions button,
+  .settingsBody .actions button {
+    min-height: 40px;
+  }
+  .decision .cmdPreview {
+    max-height: 28dvh;
+  }
+  .settingsBody .pref {
+    gap: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :where(
+      .thread,
+      .menu,
+      .content,
+      .settingsBody,
+      .inside,
+      .box,
+      .meta,
+      .decision
+    )
+    button {
+    transition: none;
+  }
+  .stream .flowBody,
+  .log {
+    scroll-behavior: auto;
+  }
+}
+
+@supports (field-sizing: content) {
+  .box textarea {
+    field-sizing: content;
+    height: auto;
+  }
+}
+:is(.cmdPreview, .outlineCode pre) > code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+}
+.cmdPreview > code {
+  font-family: var(--mono);
+  line-height: 1.65;
+}
+.runtime .metricSource {
+  font-size: 11px;
+}
+.runtime .readout .sourceNote {
+  line-height: 1.4;
+}
+.runtime .readout section:not(.miniReadout):last-child:nth-child(odd) {
+  grid-column: 1/-1;
+}
+.runtimeExtras {
+  border-top: none;
+  margin-top: 0;
+  padding-top: 0;
+}
+.runtimeExtras details:first-child {
+  margin-top: 0;
+}
+.runtimeModel + button {
+  flex: none;
+}
+.runtime .readout {
+  grid-auto-flow: row;
+  align-items: stretch;
+}
+.runtime .readout strong small {
+  margin-left: 1px;
+}
+.runtime .readout .miniReadout > small.sourceNote {
+  font-size: 11px;
+}
+.runtime .legend .between span {
+  font-size: 12px;
+}
+.messageSource > summary {
+  cursor: pointer;
+}
+.messageSource[open] {
+  line-height: 1.7;
+  padding-block: 5px;
+  overflow-wrap: anywhere;
+}
+.answer .messageSource + :is(h1, h2, h3, h4) {
+  margin-block-start: 0.6em;
+}
+#right .inside .card p + p {
+  margin-top: 6px;
+}
+#right .inside .card p {
+  line-height: 1.6;
+}
+[data-run] .card:not(.readingCard) {
+  padding: 14px;
+  line-height: 1.6;
+}
+.readingCard + :is(.inspectBlock, h3),
+.runtimeExtras + .row + :is(.inspectBlock, h3) {
+  margin-block-start: 20px;
+}
+[data-readings] ~ .inspectBlock:not(.runtimeExtras) {
+  line-height: 1.65;
+}
+[data-readings] ~ .inspectBlock > h3 {
+  margin-block-end: 8px;
+}
+[data-readings] ~ .card + details {
+  margin-block-start: 14px;
+}

@@ -240,11 +240,12 @@ impl Workspace {
                 .unwrap_or("Workspace"),
             summary
         );
-        self.events.push_back(Event::Approval {
-            key: u64::from(self.ordinal),
+        self.events.push_back(Event::tool_approval(
+            u64::from(self.ordinal),
             detail,
             allow,
-        });
+            line,
+        ));
         Ok(Event::Tool {
             ordinal: self.ordinal,
             stage: ToolStage::Started(name),
@@ -282,8 +283,13 @@ impl Workspace {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         if matches!(action, Some(Action::Host { .. })) {
+            // Deliver the decision under the service fence. Only the result
+            // may be polled after revocation is able to acquire the fence.
+            let decision: &[u8] = if allow { b"allow\n" } else { b"deny\n" };
+            tokio::time::timeout(std::time::Duration::from_secs(2), peer.write_all(decision))
+                .await??;
             self.events.push_back(Event::Resolved(key));
-            self.running = Some(Box::pin(host_call(peer, ordinal, allow)));
+            self.running = Some(Box::pin(host_result(peer, ordinal, allow)));
             return Ok(());
         }
         let load = matches!(action, Some(Action::Load { .. }));
@@ -389,9 +395,8 @@ impl Workspace {
 
 // The approved native handler runs on the host. No data from the socket
 // can select a program, grant another call or stand in for its completion.
-async fn host_call(mut peer: UnixStream, ordinal: u16, allow: bool) -> io::Result<Outcome> {
+async fn host_result(mut peer: UnixStream, ordinal: u16, allow: bool) -> io::Result<Outcome> {
     let (stage, text) = if allow {
-        peer.write_all(b"allow\n").await?;
         let mut result = [0u8; 3];
         peer.read_exact(&mut result).await?;
         match &result {
@@ -400,7 +405,6 @@ async fn host_call(mut peer: UnixStream, ordinal: u16, allow: bool) -> io::Resul
             _ => return Err(io::ErrorKind::InvalidData.into()),
         }
     } else {
-        peer.write_all(b"deny\n").await?;
         (ToolStage::Failed, "Host tool denied")
     };
     Ok((

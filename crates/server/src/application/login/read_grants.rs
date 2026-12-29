@@ -1,9 +1,11 @@
-//! Private Pi workspace reads. A file grant consumes the displayed prompt atomically.
+//! Private session consent. An exact grant consumes the displayed prompt atomically.
 use super::{Clock, PasswordSession, commands::Submission, projects::ProjectResult};
 use crate::domain::authorization::SessionId;
 
 pub(crate) enum Scope {
     Ask,
+    Automatic,
+    Action(Submission),
     File(Submission),
     Workspace,
 }
@@ -26,6 +28,10 @@ pub(crate) struct Access {
     pub acl: i64,
     pub project: i64,
     pub enabled: bool,
+    pub actions: bool,
+    pub automatic: bool,
+    pub action: Option<String>,
+    pub optional: Option<String>,
     pub file: Option<String>,
     pub workspace: bool,
     pub pending: Option<String>,

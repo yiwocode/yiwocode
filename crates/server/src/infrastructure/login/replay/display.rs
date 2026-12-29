@@ -7,7 +7,9 @@ use crate::domain::display::MAX;
 /// binding starts a new accumulation. Never sum over duplicate deliveries.
 async fn latest(db: &mut SqliteConnection, session: &str) -> ProjectResult<Option<SqliteRow>> {
     Ok(sqlx::query(
-        "SELECT e.turn_id,c.binding_id,json_extract(e.payload,'$.mockOutput') AS output,
+        "SELECT e.turn_id,c.binding_id,
+         NOT EXISTS(SELECT 1 FROM events newer WHERE newer.session_id=e.session_id AND newer.seq>e.seq
+           AND newer.kind IN ('turn.accepted','turn.started','turn.failed','turn.interrupted')) AS latest_turn,json_extract(e.payload,'$.mockOutput') AS output,
          json_extract(e.payload,'$.nativeUsage') AS native_usage,
          json_extract(e.payload,'$.mockCumulative') AS cumulative
          FROM events e JOIN commands c ON c.command_id=e.command_id AND c.session_id=e.session_id
@@ -90,7 +92,20 @@ pub(super) async fn prepare(
         && let Some(row) = latest(db, &id).await?
         && row.try_get::<&str, _>("binding_id")? == binding.binding
     {
-        totals(&row, binding.provider)?
+        let mut totals = totals(&row, binding.provider)?;
+        if active.is_none()
+            && binding.provider == "rpi"
+            && row.try_get::<bool, _>("latest_turn")?
+            && let Some(Totals::Native(items)) = &mut totals
+            && let Some(report) = row
+                .try_get::<Option<&str>, _>("native_usage")?
+                .and_then(|s| {
+                    serde_json::from_str::<crate::infrastructure::coding::NativeTotals>(s).ok()
+                })
+        {
+            items.extend(report.window(binding.provider));
+        }
+        totals
     } else {
         None
     };

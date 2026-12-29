@@ -178,6 +178,7 @@ impl Tools {
                 (
                     Request::Permissions { declined: false },
                     Event::Approval {
+                        optional: None,
                         key,
                         detail,
                         allow: false,
@@ -314,7 +315,12 @@ impl Tools {
                 },
             },
         );
-        Ok(Event::Approval { key, detail, allow })
+        Ok(Event::Approval {
+            optional: None,
+            key,
+            detail,
+            allow,
+        })
     }
 
     pub(super) fn pending_feature(&self, key: u64) -> Option<&'static str> {

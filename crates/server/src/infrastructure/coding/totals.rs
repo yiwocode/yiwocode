@@ -1,4 +1,4 @@
-//! Durable, allowlisted completion facts. No provider text, current context,
+//! Durable, allowlisted completion facts. No provider text, context content,
 //! cost or elapsed time can cross this boundary.
 use crate::domain::display::{
     Content, Item, MAX,
@@ -37,6 +37,14 @@ pub(crate) enum NativeTotals {
         output: u64,
     },
     Rpi {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        window: Option<[u64; 2]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_read: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_write: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
         input: Option<u64>,
         output: Option<u64>,
     },
@@ -73,7 +81,20 @@ impl NativeTotals {
     pub(crate) fn rpi(report: Usage) -> Option<Self> {
         let input = report.input.map(|c| c.tokens);
         let output = report.output.map(|c| c.tokens);
-        (input.is_some() || output.is_some()).then_some(Self::Rpi { input, output })
+        let cache_read = report.cache_read.map(|c| c.tokens);
+        let cache_write = report.cache_write.map(|c| c.tokens);
+        let total = report.total.map(|c| c.tokens);
+        [input, output, cache_read, cache_write, total]
+            .iter()
+            .any(Option::is_some)
+            .then_some(Self::Rpi {
+                window: None,
+                input,
+                output,
+                cache_read,
+                cache_write,
+                total,
+            })
     }
 
     /// Copy the adapter's verified thread snapshot before it closes.
@@ -98,6 +119,53 @@ impl NativeTotals {
             cache_write: counter("usage.cache_write"),
             total: counter("usage.total")?,
         })
+    }
+
+    /// Only for an idle snapshot of the latest matching completed turn.
+    /// Historical usage never includes these transient window measurements.
+    pub(crate) fn window(&self, provider: &str) -> Vec<Item> {
+        use crate::domain::display::context::{
+            ContextAccess, ContextReading, ContextUpdate, ContextView,
+        };
+        let (
+            "rpi",
+            Self::Rpi {
+                window: Some([used, limit]),
+                ..
+            },
+        ) = (provider, self)
+        else {
+            return vec![];
+        };
+        let count = |tokens| {
+            Some(crate::domain::display::usage::Count {
+                tokens,
+                source: Native,
+            })
+        };
+        let mut view = ContextView::default();
+        if view
+            .apply(
+                1,
+                ContextUpdate::Reading(ContextReading {
+                    used: count(*used),
+                    limit: count(*limit),
+                    aligned: true,
+                    complete_partition: false,
+                    parts: &[],
+                }),
+                ContextAccess {
+                    used: true,
+                    limit: true,
+                    derived: true,
+                    ..ContextAccess::default()
+                },
+            )
+            .is_err()
+        {
+            return vec![];
+        }
+        view.items().to_vec()
     }
 
     pub(crate) fn metrics(self, provider: &str, turn: &str) -> Option<Vec<Item>> {
@@ -185,7 +253,17 @@ impl NativeTotals {
                     .ok()?;
                 meter.items()
             }
-            ("rpi", Self::Rpi { input, output }) => {
+            (
+                "rpi",
+                Self::Rpi {
+                    window: _,
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                    total,
+                },
+            ) => {
                 let mut meter = TurnMeter::dispatch(turn, 0).ok()?;
                 let count = |tokens| crate::domain::display::usage::Count {
                     tokens,
@@ -197,6 +275,9 @@ impl NativeTotals {
                         Usage {
                             input: input.map(count),
                             output: output.map(count),
+                            cache_read: cache_read.map(count),
+                            cache_write: cache_write.map(count),
+                            total: total.map(count),
                             ..Usage::default()
                         },
                         None,

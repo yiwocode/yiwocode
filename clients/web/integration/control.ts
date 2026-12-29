@@ -216,7 +216,9 @@ async function replacements(arg: string) {
     index = i;
     // The active turn polls on its own. Starting another refresh here can
     // supersede a request while the browser is still fulfilling it.
-    const rows = panel.locator(".card .row, .miniReadout");
+    const rows = panel.locator(
+      ".card .row, [data-metric], .legend [data-context]",
+    );
     await expect(rows).toHaveCount(view.items.length);
     for (const name of view.visible) await expect(panel).toContainText(name);
     for (const name of view.absent) await expect(panel).not.toContainText(name);

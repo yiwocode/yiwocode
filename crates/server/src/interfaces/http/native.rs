@@ -76,6 +76,7 @@ pub(super) fn composer(provider: crate::domain::native::Provider) -> Value {
         "catalogModels": provider.catalog_models(),
         "profileSlots": provider.profile_slots(),
         "optionalReads": provider.optional_reads(),
+        "sessionApprovals": true,
         "plan": provider.plan_input(),
         "bang": provider.bang_input(),
         "syntax": provider.command_syntax(),

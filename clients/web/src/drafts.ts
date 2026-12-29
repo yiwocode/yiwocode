@@ -534,6 +534,9 @@ export class Drafts {
       }
     }
     const listeners = new Set<() => void>();
+    // Keep edits synchronous in memory. Coalesce tab storage writes while
+    // typing, but flush on lifecycle changes and all command transitions.
+    let deferred: ReturnType<typeof setTimeout> | undefined;
     const entry: SessionDraft = {
       review,
       subscribe: (listener) => {
@@ -568,9 +571,18 @@ export class Drafts {
         this.entries.set(sid, entry);
         entry.save({});
       },
-      save: (patch) => {
+      flush: () => {
+        if (deferred !== undefined) entry.save({});
+      },
+      save: (patch, typing = false) => {
         Object.assign(entry.data, patch);
         if (patch.composition) for (const listener of listeners) listener();
+        if (typing) {
+          deferred ??= setTimeout(() => entry.flush(), 80);
+          return;
+        }
+        clearTimeout(deferred);
+        deferred = undefined;
         // A late event from a detached editor cannot undo revocation or
         // overwrite a newer instance, even during React teardown.
         if (
@@ -689,5 +701,6 @@ export type SessionDraft = {
   data: Saved;
   subscribe: (listener: () => void) => () => void;
   activate: () => void;
-  save: (patch: Partial<Saved>) => void;
+  flush: () => void;
+  save: (patch: Partial<Saved>, typing?: boolean) => void;
 };

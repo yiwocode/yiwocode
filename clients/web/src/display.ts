@@ -280,3 +280,174 @@ export function usageText(items: Reading[]) {
 export function historicalUsage(raw: unknown, origin: unknown, turn: string) {
   return usageText(historicalReadings(raw, origin, turn));
 }
+
+// Merge only verified completion facts from this binding. A binding counter
+// is already cumulative. Never add it to per-turn samples.
+export function runMetrics(
+  display: Display | undefined,
+  binding: string,
+  events: readonly {
+    type: string;
+    turnId: string;
+    binding?: string;
+    timestamp: string;
+    usage?: Reading[];
+  }[],
+) {
+  const items = [...(display?.items ?? [])];
+  const completions = events.filter(
+    (e) => e.type === "turn.completed" && e.binding === binding,
+  );
+  const last = completions.at(-1);
+  const liveTurn = items.find(
+    (i) => i.scope === "turn" && i.kind === "metric",
+  )?.turnId;
+  const turnId = liveTurn ?? last?.turnId;
+  if (last && last.turnId === turnId) {
+    for (const item of last.usage ?? []) {
+      if (!items.some((i) => identity(i) === identity(item))) items.push(item);
+    }
+    const start = events.find(
+      (e) => e.type === "turn.started" && e.turnId === turnId,
+    );
+    const ms = start
+      ? Date.parse(last.timestamp) - Date.parse(start.timestamp)
+      : 0;
+    if (ms > 0 && Number.isSafeInteger(ms)) {
+      const output = items.find(
+        (i) =>
+          i.key === "usage.output" &&
+          i.scope === "turn" &&
+          i.turnId === last.turnId,
+      );
+      const timing = {
+        scope: "turn",
+        turnId: last.turnId,
+        text: "",
+        kind: "metric",
+        source: "calculated",
+        windowMs: undefined,
+      } as const;
+      if (!items.some((i) => i.key === "turn.duration"))
+        items.push({ ...timing, key: "turn.duration", value: ms, unit: "ms" });
+      if (
+        output?.value !== undefined &&
+        output.unit === "tokens" &&
+        !items.some((i) => i.key.startsWith("rate."))
+      )
+        items.push({
+          ...timing,
+          key: "rate.elapsed",
+          value: (1000 * output.value) / ms,
+          unit: "tok/s",
+          windowMs: ms,
+        });
+    }
+  }
+  const sums: Reading[] = [];
+  for (const sample of last?.usage ?? []) {
+    if (
+      sample.scope !== "turn" ||
+      sample.unit !== "tokens" ||
+      items.some((i) => i.key === sample.key && i.scope !== "turn")
+    )
+      continue;
+    let sum = 0;
+    for (const e of completions) {
+      const row = e.usage?.find(
+        (i) =>
+          i.scope === "turn" && i.key === sample.key && i.unit === sample.unit,
+      );
+      if (row?.value === undefined || row.source === "estimated") {
+        sum = NaN;
+        break;
+      }
+      sum += row.value;
+    }
+    if (Number.isSafeInteger(sum))
+      sums.push({
+        ...sample,
+        scope: "session",
+        turnId: "",
+        source: "calculated",
+        value: sum,
+      });
+  }
+  return {
+    items: [...items, ...sums],
+    sums,
+    count: completions.length,
+    turnId,
+  };
+}
+
+export function contextPercent(percent: number) {
+  if (percent > 0 && percent < 0.1) return "<0.1%";
+  if (percent < 100 && percent > 99.9) return ">99.9%";
+  return Number(percent.toFixed(1)) + "%";
+}
+
+// An idle capability report can carry an aligned native context pair,
+// independently from the live display stream.
+export function withContext(
+  metrics: ReturnType<typeof runMetrics>,
+  pair?: { used: number; limit: number },
+) {
+  if (
+    !pair ||
+    pair.used > pair.limit ||
+    metrics.items.some((i) => i.key.startsWith("context."))
+  )
+    return metrics;
+  const item = (key: string, value: number): Reading => ({
+    key,
+    kind: "metric",
+    scope: "binding",
+    source: "native",
+    unit: "tokens",
+    turnId: "",
+    text: "",
+    windowMs: undefined,
+    value,
+  });
+  return {
+    ...metrics,
+    items: [
+      ...metrics.items,
+      item("context.used", pair.used),
+      item("context.limit", pair.limit),
+    ],
+  };
+}
+
+// Presentation only. The server independently determines allowed decisions.
+export function approvalKind(preview: string) {
+  const [header = "", operation = "", line = ""] = preview
+    .replace(/^Declining also stops this turn\.\n/u, "")
+    .split("\n", 3);
+  if (header.startsWith("Pi · ")) {
+    // The remainder of the first line is a workspace name.
+    if (
+      /^Run with workspace write access(?: \(\d+ s\))?$/u.test(operation) &&
+      line.startsWith("$ ")
+    )
+      return "command";
+    if (operation.startsWith("Host access · ")) return "host";
+    if (operation.startsWith("Read ")) return "read";
+    if (/^(Edit|Create|Replace) /u.test(operation)) return "edit";
+    return "tool";
+  }
+  const tool = /^(?:Claude Code|RPi|Codex) · (\w+)(?: · |$)/u
+    .exec(header)?.[1]
+    ?.toLowerCase();
+  if (tool === "read") return "read";
+  if (tool === "command" || tool === "bash") return "command";
+  if (tool === "write" || tool === "edit" || tool === "patch") return "edit";
+  return "tool";
+}
+
+// A command or search can also have host access. Show the warning
+// independently of the action title and icon.
+export function hostAccess(preview: string) {
+  return preview.includes("\nHost access · ");
+}

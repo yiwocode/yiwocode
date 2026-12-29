@@ -1,8 +1,10 @@
 import { msg, type Copy } from "./i18n";
 import { useState } from "react";
-import { useLook } from "./UI";
+import { Glyph, Icon } from "./Symbols";
+import { agentNames } from "./native";
+import { Popup, useLook } from "./UI";
 import type { Conversation } from "./useConversation";
-import { composition, identity, type Reading } from "./display";
+import { contextPercent, composition, identity, type Reading } from "./display";
 function title(key: string, t: Copy) {
   const names = new Map([
     ["ext.rpi.status", msg(t, "displaypanel.rpiStatus")],
@@ -28,6 +30,7 @@ function title(key: string, t: Copy) {
     ["usage.output", msg(t, "displaypanel.output")],
     ["usage.input", msg(t, "displaypanel.input")],
     ["usage.cost", msg(t, "displaypanel.cost")],
+    ["rate.elapsed", msg(t, "pane.elapsedRate")],
     ["rate.output", msg(t, "displaypanel.speed")],
     ["rate.average", msg(t, "displaypanel.averageSpeed")],
     ["context.used", msg(t, "displaypanel.contextUsed")],
@@ -114,16 +117,41 @@ export function Metrics({
   literal: boolean;
 }) {
   const look = useLook(),
-    items = c.display?.items ?? [];
-  const [turn, single] = useState(items.some((i) => i.scope === "turn"));
+    { items, sums, count, turnId } = c.metrics;
+  const [customize, settings] = useState(false);
+  const target = c.state.native;
+  const [turn, single] = useState<boolean>();
   const hidden = look.value.hiddenMetrics ?? [],
     saved = look.value.metricOrder ?? [];
   const keys = [
-    ...new Set(items.filter((i) => i.kind === "metric").map((i) => i.key)),
+    ...new Set(
+      items
+        .filter((i) => i.kind === "metric" && !i.key.startsWith("context."))
+        .map((i) => i.key),
+    ),
   ];
   const order = [
     ...saved.filter((k) => keys.includes(k)),
-    ...keys.filter((k) => !saved.includes(k)),
+    ...keys
+      .filter((k) => !saved.includes(k))
+      .sort((a, b) => {
+        const preferred = [
+          "usage.input",
+          "usage.output",
+          "rate.output",
+          "rate.average",
+          "rate.elapsed",
+          "usage.cost",
+          "usage.total",
+          "usage.cache_read",
+          "usage.cache_write",
+          "latency.ttft",
+          "turn.duration",
+        ];
+        const rank = (k: string) =>
+          preferred.includes(k) ? preferred.indexOf(k) : preferred.length;
+        return rank(a) - rank(b);
+      }),
   ];
   function save(metricOrder: string[], hiddenMetrics: string[]) {
     const next = { ...look.value, metricOrder, hiddenMetrics };
@@ -156,106 +184,249 @@ export function Metrics({
   );
   const hasTurn = readings.some((i) => i.scope === "turn");
   const hasTotal = readings.some((i) => i.scope !== "turn");
-  const selectedTurn = hasTurn && (!hasTotal || turn);
-  const scoped = hasTurn || hasTotal;
-  const visible = items
+  const onlyCumulativeUsage =
+    readings.some((i) => i.scope !== "turn" && i.key.startsWith("usage.")) &&
+    !readings.some((i) => i.scope === "turn" && i.key.startsWith("usage."));
+  const selectedTurn = hasTurn && (!hasTotal || (turn ?? !onlyCumulativeUsage));
+  const visible = readings
     .filter(
-      (i) =>
-        i.kind === "metric" &&
-        !hidden.includes(i.key) &&
-        (!scoped ||
-          i.key.startsWith("context.") ||
-          selectedTurn === (i.scope === "turn")),
+      (i) => !hidden.includes(i.key) && selectedTurn === (i.scope === "turn"),
     )
     .sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+  const common =
+    visible.every((i) => i.source === visible[0]?.source) && visible[0];
+  const remaining =
+    metric("context.remaining") ??
+    (limit !== undefined && used !== undefined && limit >= used
+      ? limit - used
+      : undefined);
+  const context = items.filter(
+    (i) => i.kind === "metric" && i.key.startsWith("context."),
+  );
+  const legend = context.filter(
+    (i) =>
+      !["context.percent", "context.limit", "context.remaining"].includes(
+        i.key,
+      ) && !(complete && i.key === "context.used"),
+  );
+  const source = (i: Reading) =>
+    msg(
+      t,
+      i.source === "native"
+        ? "displaypanel.native"
+        : i.source === "estimated"
+          ? "displaypanel.estimated"
+          : "displaypanel.calculated",
+    );
+  const current = !!turnId && turnId === c.state.active?.turnId;
   function insert(value: string) {
     if (c.readOnly || c.saved.data.composition.draft) return;
     c.edit(value);
     c.composer.current?.focus();
   }
   return (
-    <div className="inspectBlock">
-      {percent !== undefined && (
-        <div className="row legend">
-          <div
-            className="donut"
-            style={
-              {
-                "--graph":
-                  "conic-gradient(" + graph + ",var(--line) " + pct + "% 100%)",
-              } as React.CSSProperties
-            }
+    <div className="inspectBlock runtime">
+      <div className="between">
+        <div className="row runtimeModel">
+          {target && <Glyph provider={target.provider} tiny />}
+          <b>{target ? agentNames[target.provider] : c.state.profile}</b>
+          <small>
+            {(current
+              ? c.state.active?.turnModel
+              : c.state.activity.findLast(
+                  (e) => e.turnId === turnId && e.turnModel,
+                )?.turnModel) ?? target?.model}
+          </small>
+        </div>
+        {!!keys.length && (
+          <button
+            className="ic"
+            aria-label={msg(t, "displaypanel.customizeMetrics")}
+            onClick={() => settings(true)}
           >
-            {Number(percent.toFixed(1))}%
-          </div>
-          <div className="grow">
-            <b>
-              {msg(t, "displaypanel.contextUsed")} · {used ?? "—"} /{" "}
-              {limit ?? "—"}
-            </b>
-            {parts.map((i, index) => (
-              <div className="between" key={identity(i)}>
-                <span>
-                  {complete && (
-                    <span aria-hidden="true" style={{ color: color(index) }}>
-                      ●{" "}
-                    </span>
-                  )}
-                  {title(i.key, t)}
-                </span>
-                <b>
-                  {i.value} {i.unit}
-                </b>
-              </div>
+            <Icon name="settings" />
+          </button>
+        )}
+      </div>
+      {(hasTurn || hasTotal) && (
+        <div className="between mt runtimeScope">
+          <div className="segments">
+            {[true, false].map((v) => (
+              <button
+                key={String(v)}
+                className={v === selectedTurn ? "chosenMode" : ""}
+                aria-pressed={v === selectedTurn}
+                disabled={v ? !hasTurn : !hasTotal}
+                onClick={() => single(v)}
+              >
+                {v
+                  ? current
+                    ? msg(t, "displaypanel.currentTurn")
+                    : msg(t, "pane.usageLast")
+                  : msg(t, "displaypanel.totals")}
+              </button>
             ))}
           </div>
-        </div>
-      )}
-      {percent === undefined && (
-        <p className="small mute">{msg(t, "displaypanel.missingContext")}</p>
-      )}
-      {metric("rate.output") === undefined &&
-        metric("rate.average") === undefined && (
-          <p className="small mute">{msg(t, "displaypanel.missingRate")}</p>
-        )}
-      {scoped && (
-        <div className="segments">
-          {[true, false].map((v) => (
-            <button
-              key={String(v)}
-              aria-pressed={selectedTurn === v}
-              disabled={v ? !hasTurn : !hasTotal}
-              title={
-                (v ? hasTurn : hasTotal)
-                  ? undefined
-                  : msg(t, "pane.notReported")
-              }
-              onClick={() => single(v)}
-            >
-              {v ? msg(t, "displaypanel.turn2") : msg(t, "displaypanel.totals")}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="readout">
-        {visible.map((i) => (
-          <section className="miniReadout" key={identity(i)}>
+          {selectedTurn && common && <small>{source(common)}</small>}
+          {!selectedTurn && sums.length > 0 && (
             <small>
-              {title(i.key, t)} · {scope(i, t, c.state.active?.turnId ?? null)}
+              {msg(t, "pane.usageLoaded")} · {count}
             </small>
-            <strong>
-              {i.value} <small>{i.unit}</small>
-            </strong>
-            <small>{reading(i, t)}</small>
-          </section>
-        ))}
-      </div>
-      {!!keys.length && (
-        <details>
-          <summary>{msg(t, "displaypanel.customizeMetrics")}</summary>
+          )}
+        </div>
+      )}
+      {readings.length ? (
+        <div className="readout">
+          {visible.map((i) => {
+            const seconds =
+              i.unit === "ms" && i.value !== undefined && i.value >= 1000;
+            const label = title(i.key, t);
+            const details = [
+              scope(i, t, c.state.active?.turnId ?? null),
+              reading(i, t),
+            ].join(" · ");
+            return (
+              <section
+                data-metric={i.key}
+                className={
+                  [
+                    "usage.cache_read",
+                    "usage.cache_write",
+                    "latency.ttft",
+                    "turn.duration",
+                    "usage.reasoning",
+                  ].includes(i.key)
+                    ? "miniReadout"
+                    : ""
+                }
+                key={identity(i)}
+                title={details}
+                aria-label={label + " · " + details}
+              >
+                <small>
+                  {label}
+                  {selectedTurn &&
+                    !common &&
+                    i.source !== "native" &&
+                    i.key !== "rate.elapsed" && (
+                      <span className="metricSource"> · {source(i)}</span>
+                    )}
+                </small>
+                <strong>
+                  {i.value === undefined
+                    ? "—"
+                    : seconds
+                      ? i.value / 1000
+                      : i.key.startsWith("rate.")
+                        ? Number(i.value.toFixed(2))
+                        : i.value}{" "}
+                  <small>
+                    {seconds ? msg(t, "displaypanel.secondUnit") : i.unit}
+                  </small>
+                </strong>
+                {!selectedTurn && !sums.includes(i) && (
+                  <small className="sourceNote">
+                    {source(i)} · {scope(i, t, c.state.active?.turnId ?? null)}
+                  </small>
+                )}
+              </section>
+            );
+          })}
+          {!visible.length && (
+            <button className="border" onClick={() => settings(true)}>
+              {msg(t, "displaypanel.customizeMetrics")}
+            </button>
+          )}
+        </div>
+      ) : (
+        <p className="banner mute">{msg(t, "pane.usageEmpty")}</p>
+      )}
+      {!!context.length && (
+        <>
+          <h3>
+            {msg(t, "displaypanel.context")}{" "}
+            <small>
+              · {used ?? "—"} / {limit ?? "—"} tokens
+            </small>
+          </h3>
+          <div className="row legend">
+            {percent !== undefined && (
+              <div
+                className="donut"
+                style={
+                  {
+                    "--graph":
+                      "conic-gradient(" +
+                      graph +
+                      ",var(--line) " +
+                      pct +
+                      "% 100%)",
+                  } as React.CSSProperties
+                }
+              >
+                {contextPercent(percent)}
+              </div>
+            )}
+            <div className="grow">
+              {legend.map((i, index) => (
+                <div
+                  className="between"
+                  data-context={i.key}
+                  key={identity(i)}
+                  title={reading(i, t)}
+                >
+                  <span className="row">
+                    <i
+                      className="dot"
+                      style={{
+                        background: complete
+                          ? color(index)
+                          : i.key === "context.used"
+                            ? "var(--orange)"
+                            : "var(--edge)",
+                      }}
+                    />
+                    {title(i.key, t)}
+                  </span>
+                  <b>
+                    {i.value} {i.unit}
+                  </b>
+                </div>
+              ))}
+              {remaining !== undefined && (
+                <div className="between">
+                  <span className="row">
+                    <i className="dot" style={{ background: "var(--edge)" }} />
+                    {msg(t, "displaypanel.remaining")}
+                  </span>
+                  <b>{remaining} tokens</b>
+                </div>
+              )}
+            </div>
+          </div>
+          {parts.length > 0 && (
+            <p className="info">
+              {complete
+                ? msg(t, "inspector.completeComposition")
+                : msg(t, "inspector.partialComposition")}
+            </p>
+          )}
+        </>
+      )}
+      {!context.length && !items.some((i) => i.key === "context.state") && (
+        <p className="info">{msg(t, "displaypanel.missingContext")}</p>
+      )}
+      {!items.length && (
+        <p className="info">{msg(t, "inspector.unknownAwaitingReadings")}</p>
+      )}
+      {customize && (
+        <Popup
+          title={msg(t, "displaypanel.customizeMetrics")}
+          close={() => settings(false)}
+        >
           {order.map((key, n) => (
-            <div className="between" key={key}>
-              <label>
+            <div className="between metricOption" key={key}>
+              <label className="row">
                 <input
                   type="checkbox"
                   checked={!hidden.includes(key)}
@@ -284,7 +455,12 @@ export function Metrics({
               </button>
             </div>
           ))}
-        </details>
+          <div className="actions">
+            <button className="primary" onClick={() => settings(false)}>
+              {msg(t, "pane.done")}
+            </button>
+          </div>
+        </Popup>
       )}
       {widgets.map((item) => (
         <section key={identity(item)}>
