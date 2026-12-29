@@ -336,11 +336,7 @@ export async function createNative(
   signal: AbortSignal,
   title = "",
 ) {
-  check(
-    available(native, profile) &&
-      (profile.slot === 0 ||
-        matching(native, profile)?.revision === profile.revision),
-  );
+  check(validProfile(native, profile));
   const id = profile.slot
     ? native.provider + "-" + profile.slot
     : native.provider;
@@ -371,6 +367,14 @@ export async function createNative(
       room.native.root === native.root,
   );
   return room;
+}
+
+export function validProfile(native: Native, profile: Profile) {
+  return (
+    available(native, profile) &&
+    (profile.slot === 0 ||
+      matching(native, profile)?.revision === profile.revision)
+  );
 }
 
 export function available(native: Native, profile: Profile) {

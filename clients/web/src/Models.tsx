@@ -466,7 +466,7 @@ export function Models({
           </div>
           <div className="optGrid">
             <div>
-              <Section>Agent</Section>
+              <Section>{msg(t, "models.agent")}</Section>
               {providers.map((name) => (
                 <button
                   key={name}

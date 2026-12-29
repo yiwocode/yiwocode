@@ -69,15 +69,16 @@ export function useGrants(
   supported?: boolean | "waiting",
 ) {
   const [loaded, set] = useState<Policy>();
-  const [uncertain, warn] = useState(false);
+  const [issue, recordIssue] = useState<{
+    scope: string;
+    kind: "unsupported" | "unverified" | "failed" | "uncertain";
+  }>();
   const [busy, wait] = useState(false);
   const [retry, reload] = useState(0);
-  const [failed, fail] = useState(false);
   const { sid, bindingId, revision, controls } = state;
   const current =
     loaded?.sid === sid && loaded.bindingId === bindingId ? loaded : undefined;
   const url = "sessions/" + sid + "/read-grants";
-  const [denied, deny] = useState("");
   const scope = JSON.stringify([sid, bindingId, revision, supported]);
   // The caller supplies the live, binding-scoped offer. Older servers can
   // answer the read-only probe directly when that field is absent.
@@ -85,12 +86,9 @@ export function useGrants(
     (supported !== false && supported !== "waiting") ||
     !!current?.workspace ||
     !!current?.file;
-  const [forbidden, refuse] = useState("");
-  const unverified = supported === undefined && forbidden === scope && !current;
-  const knownUnsupported =
-    supported === undefined && denied === scope && !current;
+  const problem = issue?.scope === scope ? issue.kind : undefined;
   useEffect(() => {
-    if (!enabled || busy || unverified || denied === scope) return;
+    if (!enabled || busy || problem) return;
     const abort = new AbortController();
     async function read() {
       try {
@@ -109,24 +107,21 @@ export function useGrants(
           set((old) =>
             JSON.stringify(old) === JSON.stringify(data) ? old : data,
           );
-          warn(false);
-          fail(false);
+          recordIssue(undefined);
         }
       } catch (error) {
         if (!abort.signal.aborted) {
-          if (
-            error instanceof Failure &&
-            [404, 422].includes(error.status) &&
-            !current
-          )
-            deny(scope);
-          if (
-            error instanceof Failure &&
-            error.status === 403 &&
-            supported === undefined
-          )
-            refuse(scope);
-          fail(true);
+          const status = error instanceof Failure ? error.status : 0;
+          const legacy = supported === undefined && !current;
+          recordIssue({
+            scope,
+            kind:
+              legacy && [404, 422].includes(status)
+                ? "unsupported"
+                : legacy && status === 403
+                  ? "unverified"
+                  : "failed",
+          });
           set(undefined);
         }
       }
@@ -142,22 +137,12 @@ export function useGrants(
       window.removeEventListener("focus", refresh);
       clearInterval(timer);
     };
-  }, [
-    enabled,
-    scope,
-    url,
-    user,
-    controls.approval,
-    busy,
-    retry,
-    denied,
-    unverified,
-  ]);
+  }, [enabled, scope, url, user, controls.approval, busy, retry, problem]);
   const live = ready && !busy && current && current.revision === revision;
   async function change(mode: Mode) {
     if (!current || !live) return;
     wait(true);
-    warn(false);
+    recordIssue(undefined);
     try {
       const { version, policy, project, acl } = current;
       const data = await request(
@@ -181,7 +166,7 @@ export function useGrants(
       set(next);
     } catch {
       set(undefined);
-      warn(true);
+      recordIssue({ scope, kind: "uncertain" });
     } finally {
       wait(false);
     }
@@ -189,21 +174,18 @@ export function useGrants(
   return {
     current: enabled && current?.revision === revision ? current : undefined,
     live: enabled && live,
-    uncertain,
     change,
     busy,
-    failed,
-    unverified,
+    uncertain: problem === "uncertain",
+    failed: problem === "failed",
+    unverified: problem === "unverified",
     checking:
-      (supported === "waiting" && !current) ||
-      (enabled &&
-        !knownUnsupported &&
-        !unverified &&
-        (!current || current.revision !== revision || failed || uncertain)),
-    enabled: enabled && !knownUnsupported && !unverified,
+      !problem &&
+      ((supported === "waiting" && !current) ||
+        (enabled && (!current || current.revision !== revision))),
+    enabled: enabled && problem !== "unsupported" && problem !== "unverified",
     retry: () => {
-      deny("");
-      refuse("");
+      recordIssue(undefined);
       reload((n) => n + 1);
     },
   };

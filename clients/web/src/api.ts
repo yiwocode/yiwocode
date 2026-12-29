@@ -248,7 +248,9 @@ export async function request(
         ? body.id
         : null;
     const hint = write
-      ? path.startsWith("auth/") || command !== null
+      ? path.startsWith("auth/") ||
+        command !== null ||
+        /^sessions\/[a-f0-9]{32}\/handoffs(?:\/|$)/.test(path)
       : reply.status === 404 &&
         /^sessions\/[a-f0-9]{32}\/commands\/[a-f0-9-]{36}$/.test(path);
     throw new Failure(

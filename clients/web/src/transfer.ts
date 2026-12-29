@@ -290,9 +290,12 @@ export async function confirm(
     accepted = acknowledgement(ack, key, p);
   } catch (error) {
     signal.throwIfAborted();
-    // A rejected command cannot be recovered as an accepted attempt.
-    if (error instanceof Failure && error.status >= 400 && error.status < 500)
-      throw error;
+    // Only a command error envelope correlated to this request proves expiry.
+    // An uncorrelated 410 still needs the original receipt check.
+    if (error instanceof Failure && error.status >= 400 && error.status < 500) {
+      if (error.status !== 410) throw error;
+      if (error.code === "PREVIEW_EXPIRED") return "expired";
+    }
     // Lost or malformed reply. Check the original request, never resubmit.
   }
   await current(user);

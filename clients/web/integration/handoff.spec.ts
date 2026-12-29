@@ -95,23 +95,116 @@ test("preview, edit and deliver only reviewed context on return to the original 
 test("expiry and cancellation deliver nothing", async ({ page }) => {
   const sid = await open(page, "expiry");
   await choose(page);
+  const summary = page.getByPlaceholder("Optional handoff summary");
+  await summary.fill("Keep my selection");
+  const dialog = page.getByRole("dialog");
+  for (const [status, hint] of [
+    [413, "Shorten"],
+    [422, "Remove unsupported"],
+    [403, "permissions"],
+  ] as const) {
+    await page.route("**/handoffs", (r) => r.fulfill({ status }), { times: 1 });
+    await button(page, "Preview").click();
+    await expect(dialog.getByRole("alert")).toContainText(
+      "Could not create the preview",
+    );
+    await expect(dialog.getByRole("alert")).toContainText(hint);
+    await expect(summary).toHaveValue("Keep my selection");
+  }
   await button(page, "Preview").click();
   await expect(button(page, "Confirm handoff")).toBeEnabled();
+  await page.route("**/handoffs/*/verify", (r) => r.fulfill({ status: 409 }), {
+    times: 1,
+  });
+  await button(page, "Confirm handoff").click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Could not recheck the preview",
+  );
+  await expect(dialog.getByRole("alert")).toContainText("create a new preview");
+  expect(captures(sid)).toEqual([]);
+  await button(page, "Edit preview").click();
+  await expect(summary).toHaveValue("Keep my selection");
+  await button(page, "Preview").click();
   await button(page, "Cancel").click();
   await choose(page);
   await button(page, "Preview").click();
   await expect(button(page, "Confirm handoff")).toBeEnabled();
-  const db = new DatabaseSync(process.env.YIWO_SWITCH_DB!);
-  try {
-    db.prepare(
-      "UPDATE handoff_holds SET created_at=created_at-120,expires_at=expires_at-120 WHERE session_id=?",
-    ).run(sid);
-  } finally {
-    db.close();
+  function expire() {
+    const db = new DatabaseSync(process.env.YIWO_SWITCH_DB!);
+    try {
+      db.prepare(
+        "UPDATE handoff_holds SET created_at=created_at-120,expires_at=expires_at-120 WHERE session_id=?",
+      ).run(sid);
+    } finally {
+      db.close();
+    }
   }
+  expire();
   await button(page, "Confirm handoff").click();
   await expect(page.getByRole("dialog")).toContainText("expired");
   await expect(button(page, "Confirm handoff")).toHaveCount(0);
+  expect(captures(sid)).toEqual([]);
+
+  await summary.fill("Preserve through confirmation");
+  let commands = 0,
+    previews = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/handoffs") && r.method() === "POST") previews++;
+  });
+  await page.route("**/commands", async (route) => {
+    commands++;
+    // Expire the actual hold between verification and command handling.
+    expire();
+    await route.continue();
+  });
+  await button(page, "Preview").click();
+  const verified = page.waitForResponse("**/handoffs/*/verify");
+  const rejected = page.waitForResponse("**/commands");
+  await button(page, "Confirm handoff").click();
+  expect((await verified).status()).toBe(200);
+  const reply = await rejected;
+  expect(reply.status()).toBe(410);
+  expect(await reply.json()).toMatchObject({
+    code: "PREVIEW_EXPIRED",
+    requestId: reply.request().postDataJSON().id,
+  });
+  await expect(dialog).toContainText("expired");
+  await expect(summary).toHaveValue("Preserve through confirmation");
+  expect([commands, previews]).toEqual([1, 1]);
+  await button(page, "Preview").click();
+  await expect(dialog.locator("pre")).toContainText(
+    "Preserve through confirmation",
+  );
+  await button(page, "Cancel").click();
+  expect([commands, previews]).toEqual([1, 2]);
+  expect(captures(sid)).toEqual([]);
+
+  // An expiry attributed to another request cannot unlock resubmission.
+  await choose(page);
+  await button(page, "Preview").click();
+  await page.route("**/commands", async (route) => {
+    commands++;
+    await route.fulfill({
+      status: 410,
+      json: {
+        version: 1,
+        kind: "error",
+        code: "PREVIEW_EXPIRED",
+        message: "Expired",
+        requestId: "another-command",
+        retryable: false,
+      },
+    });
+  });
+  const lookup = page.waitForRequest("**/commands/*");
+  await button(page, "Confirm handoff").click();
+  await lookup;
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Handoff not confirmed",
+  );
+  await expect(button(page, "Confirm handoff")).toBeDisabled();
+  await expect(summary).toHaveCount(0);
+  expect([commands, previews]).toEqual([2, 3]);
   expect(captures(sid)).toEqual([]);
 });
 test("lost browser response uses the original receipt once", async ({

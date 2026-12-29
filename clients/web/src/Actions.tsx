@@ -1,7 +1,7 @@
 import { validReferences } from "./transfer";
-import { msg } from "./i18n";
+import { msg, type Copy } from "./i18n";
 import { region } from "./i18n";
-import { localTime } from "./locale";
+import { errorHint, localTime } from "./locale";
 import { agentNames } from "./native";
 import { pendingItems } from "./notifications";
 import { printable } from "./Reading";
@@ -23,6 +23,48 @@ import {
   type Alert,
 } from "./notifications";
 
+const stages = {
+  target: "actions.transferTarget",
+  reserve: "actions.transferReserve",
+  verify: "actions.transferVerify",
+  cancel: "actions.transferCancel",
+  confirm: "actions.transferConfirm",
+} as const;
+
+function transferError(t: Copy, stage: keyof typeof stages, error: unknown) {
+  const title = msg(t, stages[stage]);
+  const unknown = msg(t, "actions.cannotVerifyTheTransferRefreshTheSession");
+  if (!(error instanceof Failure)) return title + " · " + unknown;
+  const hint = errorHint(error.code, t);
+  const detail = () => {
+    switch (error.status) {
+      case 410:
+        return msg(
+          t,
+          stage === "confirm"
+            ? "actions.handoffNotConfirmedCheckTheOriginalSession"
+            : "actions.previewExpiredReviewAgain",
+        );
+      case 413:
+        return msg(t, "actions.transferOversize");
+      case 422:
+        return msg(t, "actions.transferUnsupported");
+      case 403:
+        return msg(t, "actions.transferDenied");
+      case 404:
+        return msg(t, "actions.transferMissing");
+      case 409:
+        return hint || msg(t, "actions.transferConflict");
+      case 401:
+        return hint || msg(t, "locale.checkYourSignIn");
+      case 400:
+        return msg(t, "locale.checkTheInput");
+      default:
+        return hint || unknown;
+    }
+  };
+  return title + " · " + detail();
+}
 export function Handoff({
   c,
   to,
@@ -102,6 +144,11 @@ export function Handoff({
     }
     wait(true);
     fail("");
+    let stage: keyof typeof stages = view
+      ? cancel
+        ? "cancel"
+        : "verify"
+      : "target";
     try {
       if (view) {
         const room = await snapshot(user, c.state.sid);
@@ -111,11 +158,9 @@ export function Handoff({
           fail(msg(t, "actions.previewExpiredOrCancelledReviewAgain"));
           return;
         }
-        if (
-          room.revision !== view.revision ||
-          room.bindingId !== c.state.bindingId
-        )
-          throw Error();
+        if (room.bindingId !== c.state.bindingId)
+          throw new Failure(409, "BINDING_CHANGED");
+        if (room.revision !== view.revision) throw new Failure(409);
         if (cancel) {
           await transfer.cancel({ ...context, room }, view);
           c.refresh();
@@ -124,12 +169,20 @@ export function Handoff({
           return;
         }
         await transfer.verify({ ...context, room }, view);
+        stage = "confirm";
         submit(true);
         const result = await transfer.confirm(
           { ...context, room },
           view,
           crypto.randomUUID(),
         );
+        if (result === "expired") {
+          submit(false);
+          show(undefined);
+          fail(msg(t, "actions.previewExpiredReviewAgain"));
+          c.refresh();
+          return;
+        }
         if (result === "completed") {
           close();
           await d.jump(room.sid);
@@ -149,6 +202,7 @@ export function Handoff({
           fail(msg(t, "actions.thisTargetDoesNotSupportAVerified"));
           return;
         }
+        stage = "reserve";
         const p = await transfer.reserve(
           context,
           selected.effort ? { ...target, effort: selected.effort } : target,
@@ -157,11 +211,23 @@ export function Handoff({
         show(p);
         c.refresh();
       }
-    } catch {
+    } catch (error) {
       if (!ctl.signal.aborted) {
-        fail(msg(t, "actions.cannotVerifyTheTransferRefreshTheSession"));
-        c.refresh();
-        if (cancel) close();
+        const status = error instanceof Failure ? error.status : 0;
+        const message = transferError(t, stage, error);
+        // A failed delivery may already have reached the destination. Keep
+        // the receipt check and never issue a replacement command here.
+        if (stage !== "confirm" && status === 410) show(undefined);
+        if (
+          stage === "confirm" ||
+          stage === "cancel" ||
+          ![400, 413, 422, 429].includes(status)
+        )
+          c.refresh();
+        if (cancel && !revise) {
+          toast(message);
+          close();
+        } else fail(message);
       }
     } finally {
       wait(false);

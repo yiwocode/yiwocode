@@ -1,4 +1,37 @@
 export const en = {
+  "actions.transferMissing":
+    "Check that you still have access to the session, destination and selected files.",
+  "actions.transferConflict":
+    "The session or selected content changed. Check the original session and create a new preview.",
+  "actions.transferDenied":
+    "Check your session and project permissions before trying again.",
+  "actions.transferUnsupported":
+    "Remove unsupported content or attachments, or choose another destination.",
+  "actions.transferOversize":
+    "Shorten the text or select fewer messages or files, then preview again.",
+  "actions.transferConfirm": "Could not confirm the handoff",
+  "actions.transferCancel": "Could not cancel the preview",
+  "actions.transferVerify": "Could not recheck the preview",
+  "actions.transferReserve": "Could not create the preview",
+  "actions.transferTarget": "Could not check the destination",
+  "trees.retry": "Refresh worktree status",
+  "trees.changed":
+    "Worktree status changed. Review the directory, branch and changes again.",
+  "trees.retained":
+    "Removal unregisters this worktree. Its files and Git metadata are retained in {folder} for recovery and still occupy disk space. Protect that copy.",
+  "trees.protected":
+    "Only unused, unchanged worktrees can be renamed or removed. The server also checks ignored files and Git metadata.",
+  "trees.moved": "Branch or HEAD differs from the registered checkout.",
+  "trees.unknown":
+    "Could not verify changes. Refresh before renaming or removing.",
+  "trees.checking": "Checking changes…",
+  "trees.changes": "{staged} staged · {files} unstaged or untracked",
+  "trees.clean": "No pending changes",
+  "pane.grantUncertain": "Grant change unconfirmed",
+  "pane.readFailed": "Read access check failed",
+  "pane.launchChanged":
+    "The saved target, model, effort or profile has changed. Choose again. Your draft is preserved.",
+  "models.agent": "Agent",
   "pane.readUnverified": "Read access unverified",
   "inspector.memberHint": "Enter the account ID supplied by the project owner.",
   "inspector.sharedWith": "Shared · Members with access · {count}",

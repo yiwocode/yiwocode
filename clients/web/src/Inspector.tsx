@@ -45,6 +45,13 @@ import {
   type Histories,
 } from "./history";
 import * as git from "./git";
+import { workspaces } from "./sessions";
+import {
+  WorktreeRows,
+  canManage,
+  directory,
+  workspaceStatus,
+} from "./Worktrees";
 import { Failure } from "./api";
 
 type Props = {
@@ -1538,9 +1545,13 @@ export function BranchMenu({
       const scope = sid ? { sid } : target;
       if ((await resolveWorkspace(user, scope, signal)) !== target.workspace)
         throw new Failure(409);
-      const status = await git.status(target, signal);
-      const branches = await git.branches(target, signal);
-      return { status, branches };
+      // Listing accessible directories does not require branch management.
+      const spaces = await workspaces(user, project.id, signal);
+      const current = await git.treeStatus(target, signal).catch(() => null);
+      const status = current && { ...current, list: [] };
+      const branches =
+        status && (await git.branches(target, signal).catch(() => null));
+      return { status, branches, spaces };
     },
     JSON.stringify([sid, target.workspace, attempt]),
   );
@@ -1646,7 +1657,9 @@ export function BranchMenu({
               msg(t, "inspector.label2")
             : undefined
         }
-        disabled={restricted || !status?.branch || !status.head}
+        disabled={
+          restricted || !data.value?.branches || !status?.branch || !status.head
+        }
         onClick={() => create(true)}
       />
       <Option
@@ -1656,7 +1669,18 @@ export function BranchMenu({
       />
       {rule}
       <Section>{msg(t, "inspector.availableWorktrees")}</Section>
-      {root && (
+      {data.value && (
+        <WorktreeRows
+          target={target}
+          status={data.value.status}
+          spaces={data.value.spaces}
+          rootName={root?.name ?? project.name}
+          open={(space) =>
+            open({ ...project, workspaceId: space.id, managed: !!space.branch })
+          }
+        />
+      )}
+      {!data.value && root && (
         <Option
           icon="folder"
           label={root.name}
@@ -1665,19 +1689,7 @@ export function BranchMenu({
           onClick={() => open(root)}
         />
       )}
-      {status?.list.map((w) => (
-        <Option
-          key={w.workspaceId}
-          icon="branch"
-          label={w.branch}
-          detail={msg(t, "inspector.independentWorktree")}
-          tail={tick(target.workspace === w.workspaceId)}
-          onClick={() =>
-            open({ ...project, workspaceId: w.workspaceId, managed: true })
-          }
-        />
-      ))}
-      {!data.value ? (
+      {!data.value?.branches ? (
         <Option
           icon="retry"
           label={msg(t, "inspector.gitUnavailableRetry")}
@@ -1922,36 +1934,70 @@ function Trees({
     [name, edit] = useState(""),
     [base, fromBranch] = useState(""),
     [tree, choose] = useState<git.Tree>(),
+    [attempt, retry] = useState(0),
     [pending, wait] = useState(false);
   const result = useLoad(
     async (signal) => ({
       rows: await git.branches(target, signal),
-      list: (await git.status(target, signal)).list,
+      status: await git.status(target, signal),
+      spaces: await workspaces(target.user, project.id, signal),
     }),
-    JSON.stringify([target.workspace, status.revision, pending]),
+    JSON.stringify([target.workspace, status.revision, attempt]),
   );
   useEffect(() => {
     if (locked) choose(undefined);
   }, [locked]);
   const rev = status.revision;
+  const selected =
+    tree && tree.action !== "create"
+      ? result?.value?.spaces.find((w) => w.id === tree.workspaceId)
+      : undefined;
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), [target.workspace]);
   async function confirm() {
     if (!tree || pending || locked) return;
+    const ctl = (controller.current = new AbortController());
     wait(true);
     try {
-      const workspaceId = await git.manage(
-        target,
-        tree,
-        new AbortController().signal,
-      );
+      if (tree.action !== "create") {
+        const space = (
+          await workspaces(target.user, project.id, ctl.signal)
+        ).find((w) => w.id === tree.workspaceId);
+        const current =
+          space &&
+          (await git.treeStatus(
+            { ...target, workspace: space.id },
+            ctl.signal,
+          ));
+        if (
+          !space ||
+          !selected ||
+          !canManage(tree, space, current) ||
+          space.overlap !== selected.overlap ||
+          directory(space) !== directory(selected)
+        ) {
+          toast(msg(t, "trees.changed"));
+          return;
+        }
+      }
+      ctl.signal.throwIfAborted();
+      const workspaceId = await git.manage(target, tree, ctl.signal);
       if (tree.action === "create")
         start({ ...project, workspaceId, managed: true });
       else refresh();
-    } catch {
-      toast(msg(t, "inspector.reviewWorktreeStatusBeforeTryingAgain"));
-      refresh();
+    } catch (error) {
+      if (!ctl.signal.aborted)
+        toast(
+          error instanceof Failure && error.status === 403
+            ? gitFailure(error, t)
+            : msg(t, "inspector.reviewWorktreeStatusBeforeTryingAgain"),
+        );
     } finally {
-      choose(undefined);
-      wait(false);
+      if (!ctl.signal.aborted) {
+        choose(undefined);
+        wait(false);
+        retry((n) => n + 1);
+      }
     }
   }
   return (
@@ -2033,31 +2079,31 @@ function Trees({
         </div>
       ))}
       <Section>{msg(t, "inspector.separateWorktrees")}</Section>
-      {result?.value?.list.map((w) => (
-        <div className="row" key={w.workspaceId}>
-          <Option
-            icon="folder"
-            label={w.branch}
-            onClick={() =>
-              start({ ...project, workspaceId: w.workspaceId, managed: true })
-            }
-          />
-          <Tool
-            icon="edit"
-            disabled={locked}
-            label={msg(t, "inspector.renameBranch")}
-            onClick={() =>
-              choose({ ...w, action: "rename", newBranch: w.branch })
-            }
-          />
-          <Tool
-            icon="x"
-            disabled={locked}
-            label={msg(t, "inspector.removeWorktree")}
-            onClick={() => choose({ ...w, action: "remove" })}
-          />
-        </div>
-      ))}
+      <p className="info">{msg(t, "trees.protected")}</p>
+      <button
+        className="border"
+        disabled={!result || pending}
+        onClick={() => retry((n) => n + 1)}
+      >
+        {msg(t, "trees.retry")}
+      </button>
+      {result?.value && (
+        <WorktreeRows
+          target={target}
+          status={result.value.status}
+          spaces={result.value.spaces}
+          rootName={project.name}
+          open={(space) =>
+            start({
+              ...project,
+              workspaceId: space.id,
+              managed: !!space.branch,
+            })
+          }
+          edit={choose}
+          locked={locked}
+        />
+      )}
       {tree && (
         <Popup
           close={() => choose(undefined)}
@@ -2070,8 +2116,29 @@ function Trees({
                 : msg(t, "inspector.renameBranch")
           }
         >
-          <p>
-            {tree.branch} · {tree.expectedOid.slice(0, 10)}{" "}
+          {selected && (
+            <div className="treeReview">
+              <p>
+                {[
+                  directory(selected),
+                  workspaceStatus(selected, t),
+                  msg(t, "trees.clean"),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              <p>{msg(t, "trees.protected")}</p>
+              {tree.action === "remove" && (
+                <p>
+                  {msg(t, "trees.retained", {
+                    folder: "retired-yiwo-" + tree.workspaceId,
+                  })}
+                </p>
+              )}
+            </div>
+          )}
+          <p className="treeReview">
+            {tree.branch} · {tree.expectedOid}{" "}
             {"newBranch" in tree && (
               <input
                 className="field"
@@ -2087,8 +2154,10 @@ function Trees({
               disabled={
                 locked ||
                 pending ||
+                (tree.action !== "create" && !selected) ||
                 ("newBranch" in tree &&
-                  (!tree.newBranch.trim() || tree.newBranch === tree.branch))
+                  (!tree.newBranch.trim() ||
+                    tree.newBranch.toLowerCase() === tree.branch.toLowerCase()))
               }
               onClick={confirm}
             >

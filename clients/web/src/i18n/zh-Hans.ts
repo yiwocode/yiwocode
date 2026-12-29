@@ -1,5 +1,32 @@
 import type { en } from "./en";
 export const zhHans = {
+  "actions.transferMissing": "请核对会话、目标及所选文件是否仍可访问。",
+  "actions.transferConflict": "会话或所选内容已变化。请核对原会话并重新预览。",
+  "actions.transferDenied": "请先核对会话和项目权限。",
+  "actions.transferUnsupported":
+    "请移除目标不支持的内容或附件，或另选交接目标。",
+  "actions.transferOversize": "请缩短文本或减少所选消息、文件，然后重新预览。",
+  "actions.transferConfirm": "未能确认交接",
+  "actions.transferCancel": "无法取消交接预览",
+  "actions.transferVerify": "无法复核交接预览",
+  "actions.transferReserve": "无法创建交接预览",
+  "actions.transferTarget": "无法核实交接目标",
+  "trees.retry": "刷新工作树状态",
+  "trees.changed": "工作树状态已变化，请重新核对目录、分支和变更。",
+  "trees.retained":
+    "移除将注销工作树。文件与 Git 元数据会保留在 {folder} 以供恢复，仍占用磁盘空间，请妥善保护副本。",
+  "trees.protected":
+    "仅可改名或移除未占用且与创建时一致的工作树。服务端还将检查忽略文件和 Git 元数据。",
+  "trees.moved": "分支或 HEAD 与创建时不一致。",
+  "trees.unknown": "无法核实变更，请刷新后再改名或移除。",
+  "trees.checking": "正在核对变更…",
+  "trees.changes": "已暂存 {staged} 项 · 未暂存或未跟踪 {files} 项",
+  "trees.clean": "无未提交变更",
+  "pane.grantUncertain": "授权变更未确认",
+  "pane.readFailed": "读取授权核实失败",
+  "pane.launchChanged":
+    "保存的目标、模型、强度或配置已变化，请重新选择。草稿已保留。",
+  "models.agent": "Agent",
   "pane.readUnverified": "读取授权未核实",
   "inspector.memberHint": "请输入项目所有者提供的成员账号 ID。",
   "inspector.sharedWith": "已分享 · 已授权成员 {count} 人",

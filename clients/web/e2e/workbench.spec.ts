@@ -1961,6 +1961,26 @@ test("host defaults follow the global agent without a preferred model", async ({
     await expect(
       rows.filter({ hasText: "Codex" }).getByText("设为默认"),
     ).toHaveCount(1);
+    const select = page.getByLabel("默认 Agent", { exact: true });
+    await select.selectOption("codex");
+    await expect(
+      rows.filter({ hasText: "Codex" }).getByText("当前默认"),
+    ).toHaveCount(1);
+    await page
+      .locator(".agentHub .option")
+      .filter({ hasText: "Claude Code" })
+      .click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "设为默认", exact: true })
+      .click();
+    await expect(
+      rows.filter({ hasText: "Claude Code" }).getByText("当前默认"),
+    ).toHaveCount(1);
+    await expect(select).toHaveValue("claude");
+    await expect(page.getByLabel("默认模型", { exact: true })).toHaveValue(
+      "claude-sonnet-4-6",
+    );
   }));
 
 test("a failed capability service preserves the draft and handles an inconclusive grant once", async ({
@@ -1991,4 +2011,264 @@ test("a failed capability service preserves the draft and handles an inconclusiv
     await expect(page.getByRole("dialog")).toContainText("无法核实读取授权");
     expect(reads).toBe(1);
     expect(writes).toEqual([]);
+  }));
+
+for (const status of [403, 500])
+  test(
+    "explicit read grant failure waits for manual recovery " + status,
+    async ({ page }) =>
+      run(page, async () => {
+        const s = sessions[0]!;
+        const binding = {
+          ...s,
+          provider: "codex",
+          bindingId: "binding" + s.id,
+          effort: "low",
+        };
+        let gets = 0,
+          recovered = false;
+        await page.route("**/capabilities*", (r) =>
+          r.fulfill({
+            json: {
+              ...report(binding, s.id, 1),
+              composer: { ...native.composer, optionalReads: true },
+            },
+          }),
+        );
+        await page.route("**/read-grants", (r) => {
+          gets++;
+          return recovered ? r.fallback() : r.fulfill({ status });
+        });
+        await page.locator(".thread .entry").first().click();
+        const mode = page.locator("button[aria-label=会话权限]");
+        await expect(mode).toContainText("读取授权核实失败");
+        await mode.click();
+        const menu = page.getByRole("dialog");
+        await expect(menu).toContainText("重新核对权限");
+        await expect(menu).not.toContainText("当前会话需要逐项确认");
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(mode).toContainText("读取授权核实失败");
+        expect(gets).toBe(1);
+        recovered = true;
+        await menu.getByRole("button", { name: "重新核对权限" }).click();
+        await expect(mode).toContainText("需要时询问");
+        expect(gets).toBe(2);
+      }),
+  );
+for (const changed of ["model", "effort", "revision"])
+  test(
+    "cached launch waits for discovery and rejects changed " + changed,
+    async ({ page }) =>
+      run(page, async (writes) => {
+        const draft = page.locator("#main textarea");
+        await draft.fill("Draft for Example");
+        await page.locator(".thread .entry").first().click();
+        await expect(page.locator("#main [data-pane] textarea")).toBeVisible();
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await page.route("**/native", async (r) => {
+          await held;
+          const first = {
+            ...native.models[0],
+            ...(changed === "effort"
+              ? { efforts: ["high"], defaultEffort: "high" }
+              : { serviceRevision: 4 }),
+          };
+          return r.fulfill({
+            json: {
+              ...native,
+              models:
+                changed === "model"
+                  ? [native.models[1]]
+                  : [first, native.models[1]],
+            },
+          });
+        });
+        const request = page.waitForRequest("**/native");
+        await page.keyboard.press("Alt+n");
+        await request;
+        await expect(draft).toHaveValue("Draft for Example");
+        await draft.press("Enter");
+        await expect(page.locator(".send")).toBeDisabled();
+        release();
+        await expect(page.locator("#main [role=alert]")).toContainText(
+          "请重新选择",
+        );
+        await expect(page.locator(".send")).toBeDisabled();
+        await draft.press("Enter");
+        expect(writes).toEqual([]);
+        await page.locator("#main .modelName").click();
+        await page
+          .locator("#modelList .option")
+          .filter({ hasText: "Second" })
+          .click();
+        await expect(page.locator(".send")).toBeEnabled();
+        await expect(draft).toHaveValue("Draft for Example");
+        const launch = page.waitForRequest(
+          (r) => r.method() === "POST" && r.url().endsWith("/sessions"),
+        );
+        await draft.press("Enter");
+        expect((await launch).postDataJSON().model).toBe("Second");
+      }),
+  );
+
+test("worktree rows inspect the selected checkout and recheck before removing", async ({
+  page,
+}) =>
+  run(page, async (writes) => {
+    const id = "9".repeat(32),
+      expectedOid = "e".repeat(40);
+    let busy = true,
+      dirty = true,
+      moved = false;
+    const tree = { branch: "review", expectedOid, workspaceId: id };
+    // Reading the selector still works when branch management is denied.
+    await page.route("**/git/branches", (r) => r.fulfill({ status: 403 }), {
+      times: 1,
+    });
+    await page.route("**/workspaces*", (r) =>
+      r.fulfill({
+        json: {
+          items: [
+            {
+              id: project.workspaceId,
+              default: true,
+              root: "atlas",
+              execute: true,
+              gitWrite: true,
+            },
+            {
+              ...tree,
+              id,
+              default: false,
+              execute: true,
+              gitWrite: true,
+              busy,
+              writableOverlap: true,
+            },
+          ],
+          nextCursor: null,
+        },
+      }),
+    );
+    await page.route("**/worktrees", (r) =>
+      r.request().method() === "GET"
+        ? r.fulfill({ json: { items: [tree] } })
+        : r.fallback(),
+    );
+    await page.route("**/workspaces/" + id + "/git/status", (r) =>
+      r.fulfill({
+        json: {
+          head: moved ? "d".repeat(40) : expectedOid,
+          branch: "review",
+          revision: 1,
+          staged: [],
+          changes: dirty
+            ? [{ path: "notes", change: "?", digest: "a".repeat(64) }]
+            : [],
+        },
+      }),
+    );
+    await page.locator(".thread .entry").first().click();
+    await page.locator("[data-pane]").waitFor();
+    await page
+      .getByRole("button", { name: "分支与工作树", exact: true })
+      .click();
+    const modal = page.getByRole("dialog");
+    await expect(modal).toContainText("yiwo-" + id);
+    await expect(modal).toContainText("使用中 · 写入范围重叠");
+    await expect(modal).toContainText("未暂存或未跟踪 1 项");
+    await modal.getByText("管理分支与工作树").click();
+    const row = page
+      .locator("#right .treeTarget")
+      .filter({ hasText: "review" });
+    const remove = row.getByRole("button", { name: "移除工作树" });
+    const rename = row.getByRole("button", { name: "重命名分支" });
+    const refresh = page.getByRole("button", { name: "刷新工作树状态" });
+    await expect(row).toContainText("使用中");
+    await expect(remove).toBeDisabled();
+    busy = false;
+    await refresh.click();
+    await expect(row).not.toContainText("使用中");
+    await expect(row).toContainText("未暂存或未跟踪 1 项");
+    await expect(rename).toBeDisabled();
+    await expect(remove).toBeDisabled();
+    dirty = false;
+    moved = true;
+    await refresh.click();
+    await expect(row).toContainText("与创建时不一致");
+    await expect(remove).toBeDisabled();
+    moved = false;
+    await refresh.click();
+    await expect(rename).toBeEnabled();
+    await rename.click();
+    await expect(modal).toContainText("yiwo-" + id);
+    await expect(modal).toContainText(expectedOid);
+    await page.keyboard.press("Escape");
+    await remove.click();
+    await expect(modal).toContainText("retired-yiwo-" + id);
+    dirty = true;
+    await modal.getByRole("button", { name: "确认", exact: true }).click();
+    await expect(row).toContainText("未暂存或未跟踪 1 项");
+    await expect(remove).toBeDisabled();
+    expect(writes).toEqual([]);
+  }));
+
+test("a lost grant change is unconfirmed until an explicit read and is never resent", async ({
+  page,
+}) =>
+  run(page, async () => {
+    const s = sessions[0]!;
+    const binding = {
+      ...s,
+      provider: "codex",
+      bindingId: "binding" + s.id,
+      effort: "low",
+    };
+    let reads = 0,
+      changes = 0;
+    await page.route("**/capabilities*", (r) =>
+      r.fulfill({
+        json: {
+          ...report(binding, s.id, 1),
+          composer: { ...native.composer, optionalReads: true },
+        },
+      }),
+    );
+    await page.route("**/read-grants", (r) => {
+      if (r.request().method() === "PUT") {
+        changes++;
+        return r.fulfill({ status: 504 });
+      }
+      reads++;
+      return r.fulfill({
+        json: {
+          sessionId: s.id,
+          bindingId: binding.bindingId,
+          version: changes + 1,
+          revision: 1,
+          acl: 1,
+          policy: 1,
+          project: 1,
+          workspace: !changes,
+          file: null,
+          enabled: true,
+          pending: null,
+        },
+      });
+    });
+    await page.locator(".thread .entry").first().click();
+    const mode = page.locator("button[aria-label=会话权限]");
+    await expect(mode).toContainText("读取免审批");
+    await mode.click();
+    const menu = page.getByRole("dialog");
+    await menu.getByRole("button", { name: /撤销这条授权/ }).click();
+    await expect(mode).toContainText("授权变更未确认");
+    await mode.click();
+    expect([reads, changes]).toEqual([1, 1]);
+    await menu.getByRole("button", { name: "重新核对权限" }).click();
+    await expect(mode).toContainText("需要时询问");
+    expect([reads, changes]).toEqual([2, 1]);
   }));

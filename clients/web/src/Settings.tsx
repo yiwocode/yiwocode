@@ -487,7 +487,10 @@ function Agents() {
           )}
           {expanded && (
             <Defaults
-              key={project.id + (look.value.agents?.[0] ?? "")}
+              key={
+                project.id +
+                (look.value.preferred?.agent ?? look.value.agents?.[0] ?? "")
+              }
               project={project}
             />
           )}
@@ -2040,7 +2043,7 @@ function DisplayPreference() {
         <div className="previewWell">
           <div className="row agent">
             <Glyph provider={agent ?? "codex"} />
-            <b>{agent ? agentNames[agent] : "Agent"}</b>
+            <b>{agent ? agentNames[agent] : msg(t, "models.agent")}</b>
             <small>
               {value.preferred?.id} &nbsp;·&nbsp;{" "}
               {msg(t, "settings.stylePreview")}

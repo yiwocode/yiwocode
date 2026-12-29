@@ -18,6 +18,7 @@ import { providers } from "./Symbols";
 import { useLook, tick } from "./UI";
 import { viewers } from "./history";
 import { treeStatus } from "./git";
+import { directory, workspaceStatus, changes } from "./Worktrees";
 import {
   capabilities,
   addDevice,
@@ -61,6 +62,7 @@ import { useCapabilities, availableModel, reason } from "./Capabilities";
 import {
   agentNames,
   createNative,
+  validProfile,
   discover,
   type Target,
   type Provider,
@@ -274,16 +276,6 @@ function NewSession({
   );
   const here = spaces?.value?.find((w) => w.id === project.workspaceId);
   const [opened, hold] = useState<Snapshot>();
-  const [discoveryError, setDiscoveryError] = useState("");
-  function workspaceStatus(w: NonNullable<typeof here>) {
-    return [
-      w.busy && msg(t, "pane.workspaceBusy"),
-      w.overlap && msg(t, "pane.workspaceOverlap"),
-      !w.execute && msg(t, "inspector.readOnly"),
-    ]
-      .filter(Boolean)
-      .join(" · ");
-  }
   const { starts } = useStudio();
   const prior = starts.get(project.workspaceId);
   const look = useLook(),
@@ -293,23 +285,107 @@ function NewSession({
   );
   const permission = selectedMode ?? look.value.permission ?? "ask";
 
-  const [choice, choose] = useState<ModelChoice | undefined>(prior?.choice),
+  const [selection, choose] = useState<ModelChoice | undefined>(prior?.choice),
+    [generation, rediscover] = useState(0),
     [draft, edit] = useState(prior?.draft ?? ""),
     [busy, wait] = useState(false),
     [error, fail] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const [files, attach] = useState<Selection[]>(prior?.files ?? []);
+  const provider =
+    selection?.native.provider ??
+    providers.find((p) => p === (preferred?.agent ?? look.value.agents?.[0])) ??
+    providers[0]!;
+  const discovery = useLoad(
+    async (signal) =>
+      here?.execute ? discover(user, project, signal, provider) : null,
+    JSON.stringify([
+      user.serverId,
+      user.username,
+      user.deviceId,
+      project.id,
+      project.workspaceId,
+      project.managed,
+      here?.execute,
+      provider,
+      preferred,
+      retry,
+      generation,
+    ]),
+  );
+  // A remembered choice identifies the intended target. Only a fresh report
+  // can supply the current capabilities for the launch controls.
+  const launch = useMemo((): { choice?: ModelChoice; error?: string } => {
+    if (!here?.execute || !discovery) return {};
+    const native = discovery.value;
+    if (!native)
+      return {
+        error:
+          (discovery.error instanceof Failure &&
+            errorHint(discovery.error.code, t)) ||
+          msg(t, "pane.modelDiscoveryFailedCheckTheHostAnd"),
+      };
+    if (selection) {
+      const { profile, native: previous } = selection;
+      if (
+        native.host !== previous.host ||
+        native.root !== previous.root ||
+        native.models.find((m) => m.id === profile.model)?.serviceRevision !==
+          previous.models.find((m) => m.id === profile.model)
+            ?.serviceRevision ||
+        !validProfile(native, profile)
+      )
+        return { error: msg(t, "pane.launchChanged") };
+      return { choice: { native, profile } };
+    }
+    const pref = preferred?.agent === provider ? preferred : undefined;
+    const model = pref
+      ? native.models.find((m) => m.id === pref.id)
+      : native.models[0];
+    if (native.status !== "ready" || !native.models.length)
+      return { error: msg(t, "pane.noAvailableModelsCheckTheAgentOn") };
+    if (!model)
+      return { error: msg(t, "pane.defaultModelUnavailableChooseAModel") };
+    const profile =
+      pref?.project === project.id && pref.slot
+        ? native.profiles.find(
+            (p) =>
+              p.slot === pref.slot &&
+              p.revision === pref.revision &&
+              p.model === pref.id &&
+              p.effort === pref.effort,
+          )
+        : profileOf(native, model, pref?.effort);
+    if (
+      !profile ||
+      !validProfile(native, profile) ||
+      (pref && pref.effort !== profile.effort)
+    )
+      return { error: msg(t, "pane.profileChangedSelectAProfileAgain") };
+    return { choice: { native, profile } };
+  }, [here?.execute, discovery, selection, preferred, provider, project.id, t]);
+  const { choice, error: discoveryError } = launch;
   useLayoutEffect(() => {
-    if (draft || files.length || choice)
+    if (!selection && choice && (draft || files.length)) choose(choice);
+    if (draft || files.length || choice || selection)
       starts.set(project.workspaceId, {
         draft,
         files,
-        choice,
+        choice: choice ?? selection,
         permission: selectedMode,
         projectId: project.id,
       });
     else starts.delete(project.workspaceId);
-  }, [draft, files, choice, selectedMode, starts, project.workspaceId]);
+  }, [
+    draft,
+    files,
+    choice,
+    selection,
+    selectedMode,
+    starts,
+    project.workspaceId,
+    project.id,
+  ]);
   const gitTarget = {
     user,
     project: project.id,
@@ -332,68 +408,8 @@ function NewSession({
       (permission === "plan" &&
         choice?.native.composer?.plan &&
         !files.length));
-  const provider =
-    choice?.native.provider ??
-    providers.find((p) => p === (preferred?.agent ?? look.value.agents?.[0])) ??
-    providers[0]!;
   const controller = useRef<AbortController | null>(null);
-  const discovering = useRef<AbortController | null>(null);
-  useEffect(() => {
-    if (!here?.execute) return;
-    const ctl = (discovering.current = new AbortController());
-    setDiscoveryError("");
-    discover(user, project, ctl.signal, provider)
-      .then((native) => {
-        const model =
-          native.models.find((m) => m.id === preferred?.id) ?? native.models[0];
-        if (ctl.signal.aborted) return;
-        if (
-          preferred?.agent === provider &&
-          !native.models.some((m) => m.id === preferred.id)
-        ) {
-          setDiscoveryError(msg(t, "pane.defaultModelUnavailableChooseAModel"));
-          return;
-        }
-        if (
-          preferred?.project === project.id &&
-          preferred.agent === provider &&
-          preferred.slot
-        ) {
-          const saved = native.profiles.find(
-            (p) =>
-              p.slot === preferred.slot &&
-              p.revision === preferred.revision &&
-              p.model === preferred.id &&
-              p.effort === preferred.effort,
-          );
-          if (saved) choose((c) => c ?? { native, profile: saved });
-          else
-            setDiscoveryError(msg(t, "pane.profileChangedSelectAProfileAgain"));
-          return;
-        }
-        if (!model)
-          setDiscoveryError(msg(t, "pane.noAvailableModelsCheckTheAgentOn"));
-        if (model)
-          choose(
-            (c) =>
-              c ?? {
-                native,
-                profile: profileOf(native, model, preferred?.effort),
-              },
-          );
-      })
-      .catch((error: unknown) => {
-        if (!ctl.signal.aborted)
-          setDiscoveryError(
-            (error instanceof Failure && errorHint(error.code, t)) ||
-              msg(t, "pane.modelDiscoveryFailedCheckTheHostAnd"),
-          );
-      });
-    return () => {
-      ctl.abort();
-      controller.current?.abort();
-    };
-  }, [user, project, here?.execute, retry]);
+  useEffect(() => () => controller.current?.abort(), []);
   async function send(next: boolean) {
     if (!choice || busy || !draft.trim() || !canStart) return;
     const ctl = (controller.current = new AbortController());
@@ -521,6 +537,7 @@ function NewSession({
               choice?.native.root ?? here?.root ?? project.name,
               checkout?.value?.branch ?? here?.branch,
               checkout?.value?.head?.slice(0, 10),
+              checkout?.value && changes(checkout.value, t),
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -547,7 +564,8 @@ function NewSession({
                 <option key={w.id} disabled={!w.execute} value={w.id}>
                   {[
                     w.branch ?? msg(t, "inspector.projectDirectory"),
-                    workspaceStatus(w),
+                    directory(w),
+                    workspaceStatus(w, t),
                   ]
                     .filter(Boolean)
                     .join(" · ")}
@@ -598,7 +616,7 @@ function NewSession({
         </div>
         {here && (here.busy || here.overlap) && (
           <div className="banner small" role="status">
-            {workspaceStatus(here)} · {msg(t, "pane.workspaceWarning")}
+            {workspaceStatus(here, t)} · {msg(t, "pane.workspaceWarning")}
           </div>
         )}
         <Composer
@@ -613,9 +631,8 @@ function NewSession({
           effort={choice?.profile.effort ?? ""}
           select={(c) => {
             if (opened) return toast(msg(t, "pane.useTheCreatedSessionSModel"));
-            discovering.current?.abort();
             choose(c);
-            setDiscoveryError("");
+            rediscover((n) => n + 1);
             fail("");
           }}
           input={input}
@@ -2552,11 +2569,15 @@ function Composer({
   const planning = c ? !!live?.has("permission.mode") : !!transport?.plan;
   const restricted = permission !== "ask";
   const granted = !!(grants?.current?.workspace || grants?.current?.file);
-  const grantStatus = grants?.unverified
-    ? msg(t, "pane.readUnverified")
-    : grants?.checking
-      ? msg(t, "pane.checkPermissions")
-      : undefined;
+  const grantStatus = grants?.uncertain
+    ? msg(t, "pane.grantUncertain")
+    : grants?.failed
+      ? msg(t, "pane.readFailed")
+      : grants?.unverified
+        ? msg(t, "pane.readUnverified")
+        : grants?.checking
+          ? msg(t, "pane.checkPermissions")
+          : undefined;
   const askSelected = !restricted && !granted && !grantStatus;
   const mode =
     permission === "view"

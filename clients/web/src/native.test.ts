@@ -8,7 +8,7 @@ import {
   fetchUnavailable,
 } from "./commandHint";
 import { expect, test } from "vitest";
-import { available, parseNative } from "./native";
+import { available, parseNative, validProfile } from "./native";
 
 test("Claude text commands keep typed @ for correction", () => {
   for (const name of ["init", "skill", "code-review"]) {
@@ -68,6 +68,20 @@ const report = {
   models: [model],
   profiles: [profile],
 };
+
+test("restored launch profiles must still match the slot and revision", () => {
+  expect(validProfile(parseNative(report, workspaceId), profile)).toBe(true);
+  for (const profiles of [
+    [],
+    [{ ...profile, revision: 2 }],
+    [{ ...profile, effort: "low" }],
+    [{ ...profile, slot: 2 }],
+  ]) {
+    expect(
+      validProfile(parseNative({ ...report, profiles }, workspaceId), profile),
+    ).toBe(false);
+  }
+});
 
 test("only current host capabilities enable a saved profile", () => {
   const native = parseNative(report, workspaceId);

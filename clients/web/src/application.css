@@ -162,3 +162,11 @@ select {
   display: block;
   overflow-wrap: anywhere;
 }
+
+.treeTarget .option {
+  min-width: 0;
+  flex: 1;
+}
+.treeReview {
+  overflow-wrap: anywhere;
+}
