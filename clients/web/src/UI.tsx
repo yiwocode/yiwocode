@@ -306,21 +306,36 @@ export function useHints() {
   useEffect(() => {
     const el = document.getElementById("tip")!;
     let task: number | undefined;
+    let watch: MutationObserver | undefined;
     function clear() {
+      watch?.disconnect();
+      watch = undefined;
       clearTimeout(task);
       el.textContent = "";
       el.style.display = "none";
     }
-    function hover(e: PointerEvent) {
+    function hover(e: PointerEvent | FocusEvent) {
       clear();
       const node =
         e.target instanceof Element
           ? e.target.closest<HTMLElement>("[data-hint]")
           : null;
-      if (!node || e.pointerType === "touch") return;
-      task = window.setTimeout(() => {
-        if (!node.isConnected) return;
-        el.textContent = node.dataset.hint ?? "";
+      if (
+        !node ||
+        ("pointerType" in e
+          ? e.pointerType === "touch"
+          : !node.matches(".runDetails:focus-visible"))
+      )
+        return;
+      const show = () => {
+        if (
+          !node.isConnected ||
+          !node.dataset.hint ||
+          !node.getClientRects().length
+        )
+          return clear();
+        if (el.textContent !== node.dataset.hint)
+          el.textContent = node.dataset.hint;
         el.style.display = "block";
         const r = node.getBoundingClientRect();
         el.style.left =
@@ -335,9 +350,28 @@ export function useHints() {
           (r.bottom + el.offsetHeight + 10 < innerHeight
             ? r.bottom + 6
             : r.top - el.offsetHeight - 6) + "px";
+      };
+      task = window.setTimeout(() => {
+        if (node.matches(".runDetails")) {
+          watch = new MutationObserver(() => {
+            if (!node.isConnected || el.textContent !== node.dataset.hint)
+              show();
+          });
+          watch.observe(node, {
+            attributes: true,
+            attributeFilter: ["data-hint"],
+          });
+          watch.observe(document.getElementById("desk")!, {
+            subtree: true,
+            childList: true,
+          });
+        }
+        show();
       }, 480);
     }
     document.addEventListener("pointerover", hover);
+    document.addEventListener("focusin", hover);
+    document.addEventListener("focusout", clear);
     document.addEventListener("pointerout", clear);
     document.addEventListener("pointerdown", clear);
     document.addEventListener("scroll", clear, true);
@@ -345,6 +379,8 @@ export function useHints() {
     return () => {
       clear();
       document.removeEventListener("pointerover", hover);
+      document.removeEventListener("focusin", hover);
+      document.removeEventListener("focusout", clear);
       document.removeEventListener("pointerout", clear);
       document.removeEventListener("pointerdown", clear);
       document.removeEventListener("scroll", clear, true);

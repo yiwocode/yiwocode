@@ -12,7 +12,7 @@ import { useStudio } from "./Studio";
 import { phase } from "./navigation";
 import { Icon, down, more, spacer } from "./Symbols";
 import { type Conversation } from "./useConversation";
-import { type ModelChoice, ThinkingChoices } from "./Models";
+import { type ModelChoice, ThinkingMenu } from "./Models";
 import * as transfer from "./transfer";
 import { destinations, snapshot } from "./sessions";
 import {
@@ -390,7 +390,6 @@ export function Thinking({ c }: { c: Conversation }) {
       value: { thinking: mode },
     } = useLook(),
     t = useText();
-  const d = useStudio();
   const data = c.display?.thinking;
   const settled = data?.status === "ended" || data?.status === "idle";
   const elapsed =
@@ -506,24 +505,18 @@ export function Thinking({ c }: { c: Conversation }) {
         <Popup
           title={msg(t, "actions.thinkingDisplay")}
           kind="menu"
+          width={318}
           anchor={menu}
           close={() => set(undefined)}
         >
-          <ThinkingChoices />
-          <p className="small">
-            {msg(t, "actions.compactPreviewsTheLatestLineFullFollows")}
-          </p>
-          <p className="small">
-            {msg(t, "actions.visibleContentDependsOnTheCurrentAgent")}
-          </p>
-          <button
-            onClick={() => {
-              set(undefined);
-              d.configure("appearance");
-            }}
-          >
-            {msg(t, "actions.appearance")}
-          </button>
+          <ThinkingMenu
+            agent={
+              (c.state.native && agentNames[c.state.native.provider]) ||
+              undefined
+            }
+            signal={data.text ? "text" : "status"}
+            close={() => set(undefined)}
+          />
         </Popup>
       )}
     </div>
