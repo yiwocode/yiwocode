@@ -542,13 +542,7 @@ function ReviewPanel({
         )
       : [];
   const output =
-    panel !== "output"
-      ? ""
-      : tools.length
-        ? executionLog(tools, t)
-        : c?.state.messages
-            .map((m) => (m.role === "user" ? "› " : "") + printable(m.text))
-            .join("\n\n");
+    panel === "output" ? executionLog(tools, t, c?.state.active) : "";
   const [plan, setPlan] = useState<git.Plan>(),
     [commit, write] = useState<string>();
   function preview(next?: git.Plan) {
@@ -860,7 +854,7 @@ function ReviewPanel({
       <div className="inside" ref={inside}>
         {panel === "output" ? (
           <>
-            <div className="row">
+            <div className="row executionHead">
               <Icon name="terminal" />
               <b>{msg(t, "inspector.executionLog")}</b>
               {spacer}
@@ -874,7 +868,7 @@ function ReviewPanel({
                 />
               )}
             </div>
-            <pre className="terminal" tabIndex={0}>
+            <pre className="terminal executionBody" tabIndex={0}>
               {output || msg(t, "inspector.noRunsYet")}
             </pre>
           </>

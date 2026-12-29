@@ -7,6 +7,9 @@ test("review one attempt without retrying, keep other attempts blocked", async (
   const action = (name: string) =>
     page.getByRole("button", { name, exact: true });
   await page.locator("#nav").getByText("Review attempt").first().click();
+  const outcome = page.locator(".unresolved");
+  await expect(outcome).toHaveCSS("padding-inline-start", "0px");
+  await expect(outcome).toHaveCSS("padding-inline-end", "0px");
   await action("Review unknown attempt").click();
   await expect(action("Close without retry")).toBeDisabled();
   await action("Go back").click();

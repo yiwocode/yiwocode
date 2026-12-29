@@ -1,7 +1,8 @@
 import { msg, type Copy } from "./i18n";
 import type { Tool as Run } from "./messages";
 import type { ReactNode } from "react";
-import { memo, useMemo, useState } from "react";
+import { Lexer, type MarkedToken, type Tokens, type Token } from "marked";
+import { Fragment, createElement, memo, useMemo, useState } from "react";
 import { useText, Tool, toast } from "./UI";
 import { Icon } from "./Symbols";
 export function printable(value: string) {
@@ -22,165 +23,292 @@ export async function copyText(value: string, t: Copy) {
   }
 }
 
-function inline(line: string) {
-  return line
-    .split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|\*[^*\n]+\*|_[^_\n]+_)/g)
-    .map((part, i) =>
-      i % 2 === 0 ? (
-        part
-      ) : part.startsWith("**") ? (
-        <strong key={i}>{part.slice(2, -2)}</strong>
-      ) : part.startsWith("\x60") ? (
-        <code key={i}>{part.slice(1, -1)}</code>
-      ) : (
-        <em key={i}>{part.slice(1, -1)}</em>
-      ),
-    );
+function completeCode(code: Tokens.Code) {
+  if (code.codeBlockStyle === "indented") return true;
+  const fence = /^ {0,3}(\x60{3,}|~{3,})/.exec(code.raw)?.[1];
+  if (!fence) return false;
+  return code.raw
+    .split("\n")
+    .slice(1)
+    .some((line) => {
+      const end = /^ {0,3}(\x60{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      return end?.startsWith(fence);
+    });
 }
-export const Answer = memo(function Answer({ value }: { value: string }) {
-  const t = useText(),
-    lines = printable(value.replace(/\r\n/g, "\n")).split("\n"),
-    out: ReactNode[] = [];
-  const marker = /^ {0,3}(\x60{3,}|~{3,})(.*)$/;
-  const list = /^\s*([-+*]|\d+\.)\s+(.+)$/;
-  for (let i = 0; i < lines.length;) {
-    const key = i,
-      line = lines[i++]!,
-      fence = marker.exec(line),
-      heading = /^(#{1,6})\s+(.+)$/.exec(line),
-      item = list.exec(line);
-    if (fence) {
-      const start = i;
-      for (; i < lines.length; i++) {
-        const end = marker.exec(lines[i]!);
-        if (end && end[1]!.startsWith(fence[1]!) && !end[2]!.trim()) break;
-      }
-      const closed = i < lines.length,
-        code =
-          lines.slice(start, i).join("\n") + (closed && i > start ? "\n" : "");
-      if (closed) i++;
-      out.push(
-        <section className="outlineCode" key={key}>
-          <div className="between">
-            <b className="cut">{fence[2]?.trim()}</b>
-            {closed && (
-              <Tool
-                icon="copy"
-                label={msg(t, "reading.copyCode")}
-                onClick={() => copyText(code, t)}
-              />
-            )}
-          </div>
-          <pre className="terminal">
-            <code>{code}</code>
-          </pre>
-        </section>,
-      );
-    } else if (heading) {
-      const H = ("h" + heading[1]!.length) as
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
-      out.push(<H key={key}>{inline(heading[2]!)}</H>);
-    } else if (item) {
-      const ordered = item[1]!.endsWith("."),
-        items = [item[2]!];
-      while (i < lines.length) {
-        const next = list.exec(lines[i]!);
-        if (!next || next[1]!.endsWith(".") !== ordered) break;
-        items.push(next[2]!);
-        i++;
-      }
-      const List = ordered ? "ol" : "ul";
-      out.push(
-        <List key={key} start={ordered ? parseInt(item[1]!) : undefined}>
-          {items.map((text, n) => (
-            <li key={n}>{inline(text)}</li>
-          ))}
-        </List>,
-      );
-    } else if (/^>/.test(line)) {
-      const quote = [line];
-      while (lines[i]?.startsWith(">")) quote.push(lines[i++]!);
-      out.push(
-        <blockquote className="replyText" key={key}>
-          {inline(quote.map((s) => s.replace(/^> ?/, "")).join("\n"))}
-        </blockquote>,
-      );
-    } else if (line.trim()) {
-      const start = i - 1;
-      while (
-        lines[i]?.trim() &&
-        !marker.test(lines[i]!) &&
-        !list.test(lines[i]!) &&
-        !/^(>|#{1,6}\s)/.test(lines[i]!)
+
+// The lexer supplies structure only. Never interpret generated HTML, load
+// remote media or turn a relative link into a request against this server.
+function renderMarkdown(value: string, t: Copy) {
+  const source = printable(value.replace(/\r\n/g, "\n"));
+  const raw = <p className="replyText">{source}</p>;
+  if (source.length > 262144 || /[>|*_\x60~[\]]{1024}/u.test(source))
+    return raw;
+  // Bound rectangular table expansion before GFM pads short rows.
+  if (source.includes("|")) {
+    const lines = source.split("\n");
+    if (
+      lines.some(
+        (line) =>
+          line.includes("|") && line.split("|").length * lines.length > 64000,
       )
-        i++;
-      out.push(
-        <p className="replyText" key={key}>
-          {inline(lines.slice(start, i).join("\n"))}
-        </p>,
-      );
-    }
+    )
+      return raw;
   }
-  return <>{out}</>;
+  let budget = 16000;
+  function nodes(tokens: Token[], depth = 0): ReactNode[] {
+    if (depth > 48 || (budget -= tokens.length) < 0) throw new RangeError();
+    return tokens.map((token, key) => {
+      const node = token as MarkedToken;
+      const children = (tokens: Token[]) => nodes(tokens, depth + 1);
+      switch (node.type) {
+        case "space":
+        case "def":
+          return null;
+        case "hr":
+          return <hr key={key} />;
+        case "br":
+          return <br key={key} />;
+        case "escape":
+          return node.text;
+        case "text":
+          return node.tokens ? (
+            <Fragment key={key}>{children(node.tokens)}</Fragment>
+          ) : (
+            node.text
+          );
+        case "strong":
+          return <strong key={key}>{children(node.tokens)}</strong>;
+        case "em":
+          return <em key={key}>{children(node.tokens)}</em>;
+        case "del":
+          return <del key={key}>{children(node.tokens)}</del>;
+        case "codespan":
+          return <code key={key}>{node.text}</code>;
+        case "paragraph":
+          return (
+            <p key={key} className="replyText">
+              {children(node.tokens)}
+            </p>
+          );
+        case "blockquote":
+          return <blockquote key={key}>{children(node.tokens)}</blockquote>;
+        case "heading":
+          return createElement(
+            "h" + node.depth,
+            { key },
+            children(node.tokens),
+          );
+        case "link":
+        case "image":
+          return (
+            <span className="replyLink" key={key}>
+              {token.raw}
+            </span>
+          );
+        case "list": {
+          const List = node.ordered ? "ol" : "ul";
+          return (
+            <List
+              key={key}
+              start={typeof node.start === "number" ? node.start : undefined}
+            >
+              {node.items.map((item, i) => (
+                <li key={i} className={item.task ? "task" : undefined}>
+                  {children(item.tokens)}
+                </li>
+              ))}
+            </List>
+          );
+        }
+        case "checkbox":
+          return (
+            <input key={key} type="checkbox" disabled checked={node.checked} />
+          );
+        case "table": {
+          const cells = (row: Tokens.TableCell[], Cell: "td" | "th") =>
+            row.map((c, i) => (
+              <Cell
+                key={i}
+                scope={Cell === "th" ? "col" : undefined}
+                style={{ textAlign: c.align ?? "start" }}
+              >
+                {children(c.tokens)}
+              </Cell>
+            ));
+          return (
+            <div key={key} className="replyTable" tabIndex={0}>
+              <table>
+                <thead>
+                  <tr>{cells(node.header, "th")}</tr>
+                </thead>
+                <tbody>
+                  {node.rows.map((row, i) => (
+                    <tr key={i}>{cells(row, "td")}</tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+        case "code": {
+          const closed = completeCode(node);
+          const code =
+            node.text +
+            (closed && node.text && !node.text.endsWith("\n") ? "\n" : "");
+          return (
+            <section className="outlineCode" key={key}>
+              <div className="between">
+                <b className="cut">{node.lang}</b>
+                {closed && new TextEncoder().encode(code).length <= 32768 && (
+                  <Tool
+                    icon="copy"
+                    label={msg(t, "reading.copyCode")}
+                    onClick={() => copyText(code, t)}
+                  />
+                )}
+              </div>
+              <pre className="terminal">
+                <code>{code}</code>
+              </pre>
+            </section>
+          );
+        }
+        default:
+          return token.raw;
+      }
+    });
+  }
+  try {
+    return nodes(Lexer.lex(source, { gfm: true }));
+  } catch {
+    return raw;
+  }
+}
+
+export const Answer = memo(function Answer({ value }: { value: string }) {
+  const t = useText();
+  return (
+    <div className="markdown">
+      {useMemo(() => renderMarkdown(value, t), [value, t])}
+    </div>
+  );
 });
 
-export function toolStatus({ interrupted, finish }: Run, t: Copy) {
-  return interrupted
-    ? msg(t, "reading.interruptedOutcomeUnknown")
-    : !finish
-      ? msg(t, "reading.running")
-      : finish.type === "tool.failed" ||
-          (finish.detail && finish.detail !== "0")
-        ? msg(t, "inspector.failed")
-        : msg(t, "actions.completed");
+type CurrentTurn = { turnId: string; state: string } | null | undefined;
+function toolStatus(
+  { interrupted, finish, start, output }: Run,
+  t: Copy,
+  active: CurrentTurn,
+) {
+  if (interrupted) return msg(t, "reading.interruptedOutcomeUnknown");
+  if (finish)
+    return finish.type === "tool.failed" ||
+      (finish.detail && finish.detail !== "0")
+      ? msg(t, "inspector.failed")
+      : msg(t, "actions.completed");
+  // Tool registration can precede native consent. A pending request describes
+  // the turn, not necessarily one specific tool among concurrent operations.
+  if (active && active.turnId === start.turnId) {
+    if (active.state === "waiting_approval")
+      return msg(t, "reading.awaitApproval");
+    if (active.state === "waiting_input")
+      return msg(t, "studio.waitingForInput");
+    if (active.state === "unknown")
+      return msg(t, "reading.interruptedOutcomeUnknown");
+    if (active.state === "running" && output) return msg(t, "reading.running");
+  }
+  return msg(t, "reading.awaitResult");
 }
-export function executionLog(runs: Run[], t: Copy) {
+function toolTitle(start: Run["start"], t: Copy) {
+  switch (start.detail) {
+    case "Command":
+      return msg(t, "reading.runCommand");
+    case "Search":
+      return msg(t, "inspector.search");
+    case "File read":
+      return msg(t, "pane.readFiles");
+    case "File change":
+      return msg(t, "reading.editFiles");
+    case "Host tool":
+      return msg(t, "reading.hostTool");
+    default:
+      return printable(start.detail || start.label);
+  }
+}
+export function executionLog(runs: Run[], t: Copy, active: CurrentTurn) {
   return runs
     .map((run) =>
       [
-        "$ " + printable(run.start.detail || run.start.label),
+        toolTitle(run.start, t),
         printable(run.output),
         run.omitted ? msg(t, "reading.outputBeyond2MiBOmitted") : "",
-        toolStatus(run, t) +
+        toolStatus(run, t, active) +
           (run.finish?.detail
             ? " · " + msg(t, "reading.exitCode") + printable(run.finish.detail)
             : ""),
       ]
         .filter(Boolean)
-        .join("\n"),
+        .join("\n\n"),
     )
     .join("\n\n");
 }
 export function ToolResult({
   run,
+  active,
   expanded,
   change,
 }: {
   run: Run;
+  active: CurrentTurn;
   expanded?: boolean;
   change?: (open: boolean) => void;
 }) {
   const t = useText(),
     { start, finish, omitted } = run;
   const output = useMemo(() => printable(run.output), [run.output]);
-  const status = toolStatus(run, t);
+  const status = toolStatus(run, t, active);
   return (
-    <details open={expanded} onToggle={(e) => change?.(e.currentTarget.open)}>
+    <details
+      data-seq={start.seq}
+      open={expanded}
+      onToggle={(e) => change?.(e.currentTarget.open)}
+    >
       <summary>
-        <Icon name="terminal" />
-        <span className="grow cut">
-          {printable(start.detail || start.label)}
-        </span>
-        <small>
+        <Icon
+          name={
+            start.detail === "File read"
+              ? "file"
+              : start.detail === "File change"
+                ? "edit"
+                : start.detail === "Search"
+                  ? "search"
+                  : "terminal"
+          }
+        />
+        <span className="grow cut">{toolTitle(start, t)}</span>
+        <small
+          className={
+            run.interrupted
+              ? ""
+              : !finish
+                ? ""
+                : finish.type === "tool.failed" ||
+                    (finish.detail && finish.detail !== "0")
+                  ? "danger"
+                  : "green"
+          }
+        >
           {status}
-          {finish?.detail && " · " + msg(t, "reading.exitCode") + finish.detail}
+          {finish?.detail &&
+            " · " + msg(t, "reading.exitCode") + printable(finish.detail)}
         </small>
+        <Icon name="right" c="chev" />
       </summary>
       {omitted && (
         <p className="banner">{msg(t, "reading.outputBeyond2MiBOmitted")}</p>
       )}
-      {output && (
-        <>
+      {output ? (
+        <div className="toolBody">
           <pre className="terminal" tabIndex={0}>
             {output}
           </pre>
@@ -189,7 +317,9 @@ export function ToolResult({
             label={msg(t, "reading.copyOutput")}
             onClick={() => copyText(output, t)}
           />
-        </>
+        </div>
+      ) : (
+        <p className="small toolBody">{msg(t, "reading.noOutput")}</p>
       )}
     </details>
   );

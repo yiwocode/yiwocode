@@ -312,7 +312,14 @@ test("capabilities search navigates without submitting or replacing the draft", 
     await page.locator("#findCap").fill("thinking");
     await expect(page.locator("#matches .option")).toHaveCount(1);
     await page.locator("#matches .option").click();
-    await expect(page.locator(".menu .segments")).toBeVisible();
+    const choices = page.locator(".menu .option");
+    await expect(choices.nth(0).locator("small")).toBeVisible();
+    await expect(choices.nth(1).locator("small")).toBeVisible();
+    await expect(choices.nth(2).locator("small")).toBeVisible();
+    await choices.nth(1).click();
+    await expect(page.locator(".menu")).toHaveCount(0);
+    await page.locator(".thinkPref").click();
+    await expect(choices.nth(1).locator("svg.accent")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(input).toHaveValue("check");
     expect(writes).toEqual([]);
@@ -1127,6 +1134,9 @@ test("thinking and display", async ({ page }) => {
     const meter = page.locator(".runDetails");
     await expect(meter).toContainText("36.2 tok/s");
     await expect(meter).toContainText("45%");
+    await meter.locator(".meter").hover();
+    await expect(page.locator("#tip")).toContainText("45%");
+    await expect(page.locator("#tip")).toContainText("36.2 tok/s");
     const bottom = () =>
       page
         .locator(".log")
@@ -1146,7 +1156,18 @@ test("thinking and display", async ({ page }) => {
     await expect(peek).toHaveAttribute("aria-expanded", "true");
     await expect(page.locator(".stream .follow")).toBeVisible();
     answer = true;
-    await expect(page.locator("article.answer")).toBeVisible();
+    await expect(page.locator("article.answer .markdown")).toBeVisible();
+    await expect(page.locator("article.answer .agent")).toHaveCount(1);
+    await expect(page.locator("article.answer .agent ~ .stream")).toHaveCount(
+      1,
+    );
+    expect(
+      await page
+        .locator("article.answer")
+        .evaluate(
+          (el) => getComputedStyle(el, "::before").borderInlineStartWidth,
+        ),
+    ).toBe("1px");
     await expect(peek).toHaveAttribute("aria-expanded", "true");
     await expect.poll(bottom).toBeLessThan(3);
     await body.press("Home");
@@ -2341,5 +2362,173 @@ test("optional approvals follow the server offer, explicit confirmation and revo
       .click();
     await expect(mode).toContainText("需要时询问");
     expect(modes).toEqual(["automatic", "ask"]);
+  });
+});
+
+test("queued turns keep a single connected answer and live context hints", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await run(page, async () => {
+    const s = sessions[0]!,
+      sid = s.id,
+      turnId = "e".repeat(32),
+      bindingId = "binding" + sid;
+    const binding = {
+      ...s,
+      host: native.host,
+      root: native.root,
+      provider: "codex",
+      bindingId,
+      effort: "low",
+    };
+    const attribution = {
+      actor: { actorId: "lin", clientKind: "web" },
+      execution: binding,
+    };
+    const events: object[] = [];
+    function append(type: string, payload: object, itemId?: string) {
+      events.push({
+        version: 1,
+        kind: "event",
+        sessionId: sid,
+        timestamp: "2026-12-18T12:00:00Z",
+        seq: events.length + 1,
+        turnId,
+        requestId: "dispatch",
+        type,
+        itemId,
+        attribution,
+        payload,
+      });
+    }
+    append("queue.dispatched", { entryId: "q", revision: 2 });
+    append("turn.started", { revision: 2 });
+    append("message.started", { role: "user" }, "question");
+    append("message.delta", { text: "queued request" }, "question");
+    append("message.completed", {}, "question");
+    append("tool.started", { name: "Command" }, "tool");
+    append("tool.delta", { text: "directory" }, "tool");
+    append("tool.completed", { exitCode: 0 }, "tool");
+    append("message.started", { role: "assistant" }, "answer");
+    append("message.delta", { text: "queued reply" }, "answer");
+    append("message.completed", {}, "answer");
+    let serial = 0;
+    const meta = {
+      serverId: auth.serverId,
+      sessionId: sid,
+      epoch: "e",
+      throughSeq: events.length,
+    };
+    const capacity = {
+      kind: "metric",
+      scope: "binding",
+      unit: "tokens",
+      source: "native",
+      key: "context.limit",
+      value: 200000,
+    };
+    let items = [capacity];
+    await page.route("**/events?*", (r) =>
+      r.fulfill({
+        json: {
+          ...meta,
+          highSeq: events.length,
+          items: events.slice(
+            Number(new URL(r.request().url()).searchParams.get("afterSeq")),
+          ),
+        },
+      }),
+    );
+    await page.route("**/snapshot*", (r) =>
+      r.fulfill({
+        json: {
+          ...meta,
+          binding,
+          revision: 2,
+          activeTurn: { turnId, state: "running", attribution },
+          openItems: [],
+          recentItems: [
+            {
+              turnId,
+              itemId: "question",
+              kind: "message",
+              role: "user",
+              text: "queued request",
+              attribution,
+            },
+            {
+              turnId,
+              itemId: "answer",
+              kind: "message",
+              role: "assistant",
+              text: "queued reply",
+              attribution,
+            },
+          ],
+          display: {
+            kind: "display",
+            type: "display.updated",
+            serial: ++serial,
+            version: 1,
+            sessionId: sid,
+            bindingId,
+            throughSeq: events.length,
+            items,
+            thinking: {
+              turnId,
+              status: "ended",
+              text: "queued thought",
+              revision: serial,
+              limited: false,
+            },
+          },
+        },
+      }),
+    );
+    await page.locator(".thread .entry").first().click();
+    const answer = page.locator(".conversation .user ~ article.answer");
+    await expect(page.locator(".conversation > article.answer")).toHaveCount(1);
+    await expect(answer.locator(".agent ~ .stream ~ .trace")).toContainText(
+      "运行命令",
+    );
+    await expect(answer.locator(".trace ~ [data-item]")).toContainText(
+      "queued reply",
+    );
+    await expect(page.locator(".conversation > .banner")).toContainText(
+      "已派发排队消息",
+    );
+    const hint = page.locator("#tip"),
+      meter = page.locator(".runDetails");
+    await meter.locator(".meter").hover();
+    await expect(hint).toContainText("200000 tok");
+    await expect(hint).toContainText("未报告");
+    await expect(hint).not.toContainText("%");
+    const used = {
+      ...capacity,
+      key: "context.used",
+      source: "estimated",
+      value: 60000,
+    };
+    items = [capacity, used];
+    await expect(hint).toContainText("估算 30%");
+    await expect(hint).toContainText("估算 140000 tok");
+    await expect(meter).toContainText("≈30%");
+    await page.mouse.move(1, 1);
+    await page.locator(".thinkPref").focus();
+    await page.keyboard.press("Tab");
+    await expect(meter).toBeFocused();
+    await expect(hint).toContainText("估算 60000 tok");
+    items = [capacity, { ...used, source: "native", value: 0 }];
+    await expect(hint).toContainText("0%");
+    await expect(hint).not.toContainText("估算");
+    items = [];
+    await expect(hint).not.toContainText("200000");
+    await expect(hint).toContainText("未报告");
+    await page.reload();
+    await expect(
+      page.locator(".conversation .user ~ .answer .agent"),
+    ).toHaveCount(1);
+    await expect(page.locator(".answer .trace")).toHaveCount(1);
   });
 });

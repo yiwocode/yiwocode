@@ -67,6 +67,7 @@ type Channel =
       room: Snapshot;
       files?: Pick[];
       send?: string;
+      launchTop?: number | undefined;
       permission?: Permission;
       next?: boolean;
       restore?: boolean;
@@ -433,15 +434,16 @@ function useDesk({ user, expire, logout, recovery }: Props) {
     permission: Permission,
     restore = false,
     secondary = false,
+    launchTop?: number,
   ) {
     if (secondary) {
-      pair({ room, send: body, next, files, restore, permission });
+      pair({ room, send: body, next, files, restore, permission, launchTop });
       void refresh();
       return;
     }
     home();
     store(room.sid);
-    display({ room, send: body, next, files, restore, permission });
+    display({ room, send: body, next, files, restore, permission, launchTop });
     void refresh();
   }
   function swap() {

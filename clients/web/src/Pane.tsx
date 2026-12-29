@@ -78,7 +78,7 @@ import { Tool, Popup, Option, Section, toast, useText } from "./UI";
 import {
   level,
   ModelButtons,
-  ThinkingChoices,
+  ThinkingMenu,
   profileOf,
   type ModelChoice,
 } from "./Models";
@@ -517,7 +517,16 @@ function NewSession({
         },
       });
       starts.delete(project.workspaceId);
-      created(room, draft, next, inputs, permission, restore, secondary);
+      created(
+        room,
+        draft,
+        next,
+        inputs,
+        permission,
+        restore,
+        secondary,
+        input.current?.closest(".compose")?.getBoundingClientRect().top,
+      );
       if (restore) toast(msg(t, "pane.autoFailed"));
     } catch (e) {
       if (!ctl.signal.aborted) {
@@ -543,7 +552,8 @@ function NewSession({
         secondary={secondary}
       />
       {busy && (
-        <div className="banner" role="status">
+        <div className="creationStatus" role="status">
+          <i className="spin" />
           {msg(t, "pane.creatingPrivateSession")}
         </div>
       )}
@@ -636,8 +646,10 @@ function NewSession({
           )}
         </div>
         {here && (here.busy || here.overlap) && (
-          <div className="banner small" role="status">
-            {workspaceStatus(here, t)} · {msg(t, "pane.workspaceWarning")}
+          <div className="paper workspaceNotice">
+            <div className="banner small" role="status">
+              {workspaceStatus(here, t)} · {msg(t, "pane.workspaceWarning")}
+            </div>
           </div>
         )}
         <Composer
@@ -815,7 +827,49 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
   const model = chosen?.modelForTurn ?? target?.model ?? "",
     effort = chosen?.effort ?? target?.effort ?? "";
   const title = entry?.title ?? name;
-  const blank = !state.active && !state.through && !state.messages.length;
+  // Preserve the measured origin across the new-session handoff. A pending
+  // first send must not briefly re-center the welcome page without its notices.
+  const launching = !!initial.send && !initial.restore;
+  const blank =
+    !launching &&
+    !state.active &&
+    !state.through &&
+    !state.messages.length &&
+    !submitted;
+  const launchTop = useRef(launching ? initial.launchTop : undefined);
+  useLayoutEffect(() => {
+    const compose = composer.current?.closest<HTMLElement>(".compose");
+    if (!compose) return;
+    if (blank) {
+      const measure = () => {
+        launchTop.current = compose.getBoundingClientRect().top;
+      };
+      measure();
+      const observer = new ResizeObserver(measure);
+      observer.observe(compose);
+      window.addEventListener("resize", measure);
+      return () => {
+        observer.disconnect();
+        window.removeEventListener("resize", measure);
+      };
+    }
+    const top = launchTop.current;
+    launchTop.current = undefined;
+    if (
+      top === undefined ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
+    const dy = top - compose.getBoundingClientRect().top;
+    if (Math.abs(dy) > 24)
+      compose.animate(
+        [
+          { transform: "translateY(" + dy + "px)" },
+          { transform: "translateY(0)" },
+        ],
+        { duration: 190, easing: "cubic-bezier(.22,1,.36,1)" },
+      );
+  }, [blank, composer]);
   const [fork, reviewFork] = useState<{
     action: string;
     generation: string;
@@ -848,6 +902,17 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
   // A newly created session and a returning tab use the same current binding.
   const needsStart = !!state.native && !state.active && !c.readOnly;
   const checkingStart = needsStart && (!connected || report.loading);
+  const [slow, setSlow] = useState(false);
+  const waiting = !connected || checkingStart;
+  useEffect(() => {
+    if (!waiting) {
+      setSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSlow(true), 450);
+    return () => window.clearTimeout(timer);
+  }, [waiting]);
+
   const unavailable = needsStart && !report.has("turn.start");
   const blocked =
     checkingStart ||
@@ -1232,17 +1297,6 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     [state.messages, state.activity],
   );
   const signal = c.display?.thinking;
-  const at = signal
-    ? rows.findIndex(
-        (row) =>
-          "message" in row &&
-          row.message.turnId === signal.turnId &&
-          row.message.role !== "user",
-      )
-    : -1;
-  const thought = signal && (
-    <Thinking key={"thinking-" + signal.turnId} c={c} />
-  );
   const sending =
     submitted &&
     !submitted.compact &&
@@ -1275,15 +1329,25 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         <small>{msg(t, "pane.tookSecondsSeconds", { seconds: seconds })}</small>
       );
     }
-    const rendered = rows.map((row, i) => {
+    const replies = new Map<
+      string,
+      { first: (typeof state.messages)[number]; last: number; text: string[] }
+    >();
+    rows.forEach((row, i) => {
+      if (!("message" in row) || row.message.role === "user") return;
+      const m = row.message;
+      const reply = replies.get(m.turnId) ?? { first: m, last: i, text: [] };
+      reply.last = i;
+      reply.text.push(m.text);
+      replies.set(m.turnId, reply);
+    });
+    const content = rows.map((row, i) => {
       const k = row.seq + "-" + i;
       if ("message" in row) {
         const m = row.message;
-        const [, profile, origin, binding] = m.source?.split(" · ") ?? [];
-        const same = !!binding && binding === state.bindingId;
-        const author =
-          providers.find((p) => p === origin) ??
-          (same ? target?.provider : undefined);
+        const binding = m.source?.split(" · ")[3];
+        const reply = replies.get(m.turnId);
+        const whole = reply?.last === i ? reply.text.join("\n\n") : "";
         const receipt = saved.receipts.get(m.turnId);
         return m.role === "user" ? (
           <div key={k} data-item={m.itemId} data-seq={row.seq} className="user">
@@ -1320,156 +1384,139 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
             )}
           </div>
         ) : (
-          <article
-            key={k}
-            data-item={m.itemId}
-            data-seq={row.seq}
-            className="answer"
-          >
-            <div className="row agent">
-              {author && <Glyph provider={author} />}
-              <b>
-                {author
-                  ? agentNames[author]
-                  : (origin ?? profile ?? msg(t, "pane.assistant"))}
-              </b>
-              <small>
-                {m.turnModel ?? (same ? target?.model : profile)} &nbsp;·&nbsp;{" "}
-                {row.timestamp &&
-                  new Date(row.timestamp).toLocaleTimeString(region(t), {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-              </small>
-            </div>
-            {m.source && (
-              <details className="small mute messageSource">
-                <summary>{msg(t, "pane.messageSource")}</summary>
-                {printable(m.source)}
-              </details>
-            )}
+          <div key={k} data-item={m.itemId} data-seq={row.seq}>
             <Answer value={m.text} />
-            {!state.shared && (
-              <ReplyChanges
-                locate={(turn, path) => {
-                  if (path) saved.review.patch = { turn, path };
-                  else delete saved.review.patch;
-                  d.reviewReply(state.sid, turn);
-                }}
-                activity={state.activity}
-                latest={m.turnId}
-                t={t}
-              />
+            {whole && state.active?.turnId !== m.turnId && (
+              <>
+                {!state.shared && (
+                  <ReplyChanges
+                    locate={(turn, path) => {
+                      if (path) saved.review.patch = { turn, path };
+                      else delete saved.review.patch;
+                      d.reviewReply(state.sid, turn);
+                    }}
+                    activity={state.activity}
+                    latest={m.turnId}
+                    t={t}
+                  />
+                )}
+                <div className="row responseActions">
+                  <Tool
+                    icon="copy"
+                    label={msg(t, "pane.copyReply")}
+                    onClick={() => copyText(whole, t)}
+                  />
+                  {!c.readOnly && (
+                    <>
+                      <Tool
+                        icon="quote"
+                        label={msg(t, "pane.quoteInMessage")}
+                        onClick={() => {
+                          edit(
+                            saved.data.composition.draft +
+                              whole
+                                .split("\n")
+                                .map((s) => "> " + s)
+                                .join("\n") +
+                              "\n",
+                          );
+                          composer.current?.focus();
+                        }}
+                      />
+                      <Tool
+                        icon="retry"
+                        label={msg(t, "pane.reviewOriginalRequestInDraft")}
+                        disabled={
+                          hasDraft || !!files.length || !!submitted || preparing
+                        }
+                        onClick={() => {
+                          const prior = state.messages.find(
+                            (x) => x.role === "user" && x.turnId === m.turnId,
+                          );
+                          if (
+                            !prior ||
+                            (prior.source?.split(" · ")[3] &&
+                              prior.source.split(" · ")[3] !==
+                                state.bindingId) ||
+                            (binding && binding !== state.bindingId)
+                          )
+                            return toast(
+                              msg(t, "pane.originalRequestUnavailable"),
+                            );
+                          const record = saved.data.records?.find(
+                            (r) => r.turnId === m.turnId,
+                          );
+                          const annotations =
+                            /^(?:\n\[Context: \d+\])?(?:\n\[Model: [^\n]+\])?(?:\n\[Reasoning: [^\n]+\])?$/;
+                          const verified =
+                            record &&
+                            prior.text.length >= record.length &&
+                            annotations.test(prior.text.slice(record.length));
+                          if (
+                            !verified &&
+                            /\n\[(?:Context|Model|Reasoning): [^\n]+\]$/.test(
+                              prior.text,
+                            )
+                          )
+                            return toast(msg(t, "pane.missingOriginal"));
+                          // Restore a single turn, including its lack of overrides.
+                          // Never inherit a later model or live delivery selection.
+                          if (!verified || !record.inputs.effort)
+                            saved.save({ modelChoice: undefined });
+                          c.compose({
+                            draft: verified
+                              ? prior.text.slice(0, record.length)
+                              : prior.text,
+                            inputs: verified
+                              ? reviewInputs(record.inputs)
+                              : undefined,
+                            delivery: undefined,
+                          });
+                          composer.current?.focus();
+                          toast(
+                            msg(
+                              t,
+                              "pane.checkTheTargetAttachmentsAndTurnSettings",
+                            ),
+                          );
+                        }}
+                      />
+                      <Tool
+                        icon="split"
+                        label={msg(t, "pane.continueAlongside")}
+                        disabled={!c.ready || !target || !project || creating}
+                        onClick={() => void alongside(whole)}
+                      />
+                    </>
+                  )}
+                  {duration(m.turnId)}
+                </div>
+              </>
             )}
-            <div className="row responseActions">
-              <Tool
-                icon="copy"
-                label={msg(t, "pane.copyReply")}
-                onClick={() => copyText(m.text, t)}
-              />
-              {!c.readOnly && (
-                <>
-                  <Tool
-                    icon="quote"
-                    label={msg(t, "pane.quoteInMessage")}
-                    onClick={() => {
-                      edit(
-                        saved.data.composition.draft +
-                          m.text
-                            .split("\n")
-                            .map((s) => "> " + s)
-                            .join("\n") +
-                          "\n",
-                      );
-                      composer.current?.focus();
-                    }}
-                  />
-                  <Tool
-                    icon="retry"
-                    label={msg(t, "pane.reviewOriginalRequestInDraft")}
-                    disabled={
-                      hasDraft || !!files.length || !!submitted || preparing
-                    }
-                    onClick={() => {
-                      const prior = state.messages.find(
-                        (x) => x.role === "user" && x.turnId === m.turnId,
-                      );
-                      if (
-                        !prior ||
-                        (prior.source?.split(" · ")[3] &&
-                          prior.source.split(" · ")[3] !== state.bindingId) ||
-                        (binding && !same)
-                      )
-                        return toast(msg(t, "pane.originalRequestUnavailable"));
-                      const record = saved.data.records?.find(
-                        (r) => r.turnId === m.turnId,
-                      );
-                      const annotations =
-                        /^(?:\n\[Context: \d+\])?(?:\n\[Model: [^\n]+\])?(?:\n\[Reasoning: [^\n]+\])?$/;
-                      const verified =
-                        record &&
-                        prior.text.length >= record.length &&
-                        annotations.test(prior.text.slice(record.length));
-                      if (
-                        !verified &&
-                        /\n\[(?:Context|Model|Reasoning): [^\n]+\]$/.test(
-                          prior.text,
-                        )
-                      )
-                        return toast(msg(t, "pane.missingOriginal"));
-                      // Restore a single turn, including its lack of overrides.
-                      // Never inherit a later model or live delivery selection.
-                      if (!verified || !record.inputs.effort)
-                        saved.save({ modelChoice: undefined });
-                      c.compose({
-                        draft: verified
-                          ? prior.text.slice(0, record.length)
-                          : prior.text,
-                        inputs: verified
-                          ? reviewInputs(record.inputs)
-                          : undefined,
-                        delivery: undefined,
-                      });
-                      composer.current?.focus();
-                      toast(
-                        msg(t, "pane.checkTheTargetAttachmentsAndTurnSettings"),
-                      );
-                    }}
-                  />
-                  <Tool
-                    icon="split"
-                    label={msg(t, "pane.continueAlongside")}
-                    disabled={!c.ready || !target || !project || creating}
-                    onClick={() => void alongside(m.text)}
-                  />
-                </>
-              )}
-              {duration(m.turnId)}
-            </div>
-          </article>
+          </div>
         );
       }
       if ("tool" in row)
         return look.value.trace === false ? null : (
-          <div className="trace" data-seq={row.seq} key={k}>
-            <ToolResult
-              run={row.tool}
-              expanded={saved.data.expanded?.includes(row.seq) ?? false}
-              change={(open) => {
-                const rest = (saved.data.expanded ?? []).filter(
-                  (n) => n !== row.seq,
-                );
-                saved.save({
-                  expanded: open ? [...rest.slice(-63), row.seq] : rest,
-                });
-              }}
-            />
-          </div>
+          <ToolResult
+            key={k}
+            run={row.tool}
+            active={state.active}
+            expanded={saved.data.expanded?.includes(row.seq) ?? false}
+            change={(open) => {
+              const rest = (saved.data.expanded ?? []).filter(
+                (n) => n !== row.seq,
+              );
+              saved.save({
+                expanded: open ? [...rest.slice(-63), row.seq] : rest,
+              });
+            }}
+          />
         );
       const event = "event" in row ? row.event : row.agent;
       if (event.usage?.length)
         return (
-          <details key={k} data-seq={row.seq}>
+          <details className="small mute turnUsage" key={k} data-seq={row.seq}>
             <summary>{msg(t, "pane.turnUsage")}</summary>
             <Usage items={event.usage} t={t} />
           </details>
@@ -1504,13 +1551,137 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
               agent ? agentNames[agent] : msg(t, "pane.assistant"),
             );
       return label ? (
-        <div className="small mute banner" key={k} data-seq={row.seq}>
+        <div
+          className={
+            event.type === "approval.resolved"
+              ? "small mute turnDecision"
+              : "small mute banner"
+          }
+          key={k}
+          data-seq={row.seq}
+        >
           {label}
         </div>
       ) : null;
     });
-    // Keep the same keyed child as the first assistant message arrives.
-    if (thought) rendered.splice(at < 0 ? rendered.length : at, 0, thought);
+    // Keep one stable shell when the stream alternates between tools,
+    // reasoning and answer fragments. Preserve chronological user messages.
+    const rendered: ReactNode[] = [];
+    const seen = new Set<string>();
+    let turn: string | undefined;
+    let parts: ReactNode[] = [];
+    let trace: ReactNode[] | undefined;
+    function begin(id: string, source?: string, at?: string) {
+      if (turn === id) return;
+      turn = id;
+      trace = undefined;
+      parts = [];
+      const first = !seen.has(id);
+      seen.add(id);
+      const active = state.active?.turnId === id ? state.active : undefined;
+      const message = replies.get(id)?.first;
+      const identity = message?.source ?? active?.source ?? source;
+      const [, profile, origin, binding] = identity?.split(" · ") ?? [];
+      const same = binding === state.bindingId || (!!active && !binding);
+      const author =
+        providers.find((p) => p === origin) ??
+        (same ? target?.provider : undefined);
+      const time = timing.get(id)?.start ?? (at ? Date.parse(at) : NaN);
+      rendered.push(
+        <article
+          key={first ? "turn-" + id : "continued-" + rendered.length}
+          className="answer"
+          data-turn={id}
+        >
+          {first && (
+            <>
+              <div className="row agent">
+                {author && <Glyph provider={author} />}
+                <b>
+                  {author
+                    ? agentNames[author]
+                    : (origin ?? profile ?? msg(t, "pane.assistant"))}
+                </b>
+                <small>
+                  {message?.turnModel ??
+                    active?.turnModel ??
+                    (same ? target?.model : profile)}
+                  {Number.isFinite(time) && (
+                    <>
+                      {" "}
+                      &nbsp;·&nbsp;{" "}
+                      {new Date(time).toLocaleTimeString(region(t), {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </>
+                  )}
+                </small>
+                {active &&
+                  active.state !== "unknown" &&
+                  signal?.turnId !== id &&
+                  !message && <i className="spin" />}
+              </div>
+              {identity && (
+                <details className="small mute messageSource">
+                  <summary>{msg(t, "pane.messageSource")}</summary>
+                  {printable(identity)}
+                </details>
+              )}
+              {signal?.turnId === id && <Thinking key={id} c={c} />}
+            </>
+          )}
+          {parts}
+        </article>,
+      );
+    }
+    rows.forEach((row, i) => {
+      const node = content[i];
+      if (!node) return;
+      const item =
+        "message" in row
+          ? row.message
+          : "tool" in row
+            ? row.tool.start
+            : "event" in row
+              ? row.event
+              : row.agent;
+      if ("event" in row && row.event.type === "queue.dispatched") {
+        // Queue dispatch precedes turn.started and the user's message.
+        // It is a delivery notice, never the first fragment of an answer.
+        rendered.push(node);
+        turn = undefined;
+        return;
+      }
+      if (!item.turnId || ("message" in row && row.message.role === "user")) {
+        turn = undefined;
+        rendered.push(node);
+        return;
+      }
+      begin(item.turnId, item.source ?? undefined, row.timestamp ?? undefined);
+      if ("tool" in row) {
+        if (!trace) {
+          trace = [];
+          parts.push(
+            <div className="trace" key={"tools-" + row.seq}>
+              {trace}
+            </div>,
+          );
+        }
+        trace.push(node);
+      } else {
+        trace = undefined;
+        parts.push(node);
+      }
+    });
+    const current = state.active?.turnId ?? signal?.turnId;
+    if (
+      current &&
+      !seen.has(current) &&
+      state.active?.state !== "unknown" &&
+      !sending
+    )
+      begin(current);
     return rendered;
   }, [
     rows,
@@ -1644,6 +1815,12 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
           ) : (
             <div className="paper conversation">
               {timeline}
+              {launching && !submitted && !state.through && !state.active && (
+                <div className="small mute row" role="status">
+                  <i className="spin" />
+                  {msg(t, "pane.checkStart")}
+                </div>
+              )}
               {sending && submitted && (
                 <div className="user" data-pending={submitted.command}>
                   {printable(submitted.value)}
@@ -1658,7 +1835,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                   </small>
                 </div>
               )}
-              {state.active?.state === "unknown" ? (
+              {state.active?.state === "unknown" && (
                 <Uncertain
                   c={c}
                   key={JSON.stringify([
@@ -1670,17 +1847,6 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                     state.controls.resolution?.attemptId,
                   ])}
                 />
-              ) : (
-                state.active &&
-                signal?.turnId !== state.active.turnId &&
-                !state.messages.some(
-                  (m) => m.turnId === state.active?.turnId && m.role !== "user",
-                ) && (
-                  <div className="row mute">
-                    <i className="spin" />
-                    {name}
-                  </div>
-                )
               )}
               <Requests c={c} grants={grants} checkout={approvalCheckout} />
             </div>
@@ -1804,7 +1970,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                 ])}
               />
             )}
-            {!connected && (
+            {!connected && slow && (
               <div className="banner small">
                 {msg(t, "pane.connecting")}
                 <button onClick={c.refresh}>
@@ -1888,7 +2054,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                 </button>
               </div>
             )}
-            {checkingStart && connected && (
+            {checkingStart && connected && slow && !launching && (
               <div role="status" className="info small">
                 {msg(t, "pane.checkStart")}
               </div>
@@ -1947,7 +2113,7 @@ function Uncertain({ c }: { c: Conversation }) {
     accept(false);
   }
   return (
-    <section className="decision">
+    <section className="decision unresolved">
       <strong>{msg(t, "pane.outcomeUnknown")}</strong>
       <p>{msg(t, "pane.newTurnsArePausedInspectTheHistory")}</p>
       {attempt && (
@@ -2678,10 +2844,13 @@ function Composer({
                   : msg(t, "pane.askWhenNeeded");
   const active = c?.state.active,
     controls = c?.state.controls;
-  const metric = (key: string) =>
-    c?.metrics.items.find((i) => i.key === key)?.value;
-  const speed =
-      metric("rate.output") ?? metric("rate.average") ?? metric("rate.elapsed"),
+  const reading = (key: string) => c?.metrics.items.find((i) => i.key === key);
+  const metric = (key: string) => reading(key)?.value;
+  const estimated = (key: string) => reading(key)?.source === "estimated";
+  const speedKey = ["rate.output", "rate.average", "rate.elapsed"].find(
+    (key) => metric(key) !== undefined,
+  );
+  const speed = speedKey ? metric(speedKey) : undefined,
     tokens = metric("usage.total"),
     incoming = metric("usage.input"),
     outgoing = metric("usage.output"),
@@ -2690,6 +2859,66 @@ function Composer({
   const percent =
     metric("context.percent") ??
     (used !== undefined && limit ? (100 * used) / limit : undefined);
+  const remaining =
+    metric("context.remaining") ??
+    (limit !== undefined && used !== undefined && limit >= used
+      ? limit - used
+      : undefined);
+  const derivedEstimate = (key: string) =>
+    estimated(key) ||
+    (reading(key)?.source !== "native" &&
+      (estimated("context.used") || estimated("context.limit")));
+  const compact = (value: string, estimate: boolean) =>
+    estimate ? "≈" + value : value;
+  const hint = (label: string, value: string | undefined, estimate = false) =>
+    label +
+    " · " +
+    (value === undefined
+      ? msg(t, "pane.notReported")
+      : (estimate ? msg(t, "displaypanel.estimated") + " " : "") + value);
+  const contextHint = [
+    (used !== undefined || percent === undefined) &&
+      hint(
+        msg(t, "displaypanel.contextUsed"),
+        used === undefined ? undefined : used + " tok",
+        estimated("context.used"),
+      ),
+    limit !== undefined &&
+      hint(
+        msg(t, "displaypanel.capacity"),
+        limit + " tok",
+        estimated("context.limit"),
+      ),
+    percent !== undefined &&
+      hint(
+        msg(t, "displaypanel.contextShare"),
+        contextPercent(percent),
+        derivedEstimate("context.percent"),
+      ),
+    remaining !== undefined &&
+      hint(
+        msg(t, "displaypanel.remaining"),
+        remaining + " tok",
+        derivedEstimate("context.remaining"),
+      ),
+    hint(
+      msg(
+        t,
+        speedKey === "rate.elapsed" ? "pane.elapsedRate" : "displaypanel.speed",
+      ),
+      speed === undefined ? undefined : Number(speed.toFixed(2)) + " tok/s",
+      !!speedKey && estimated(speedKey),
+    ),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const signal = !live?.report
+    ? undefined
+    : live.has("thinking.text")
+      ? "text"
+      : live.has("thinking.status")
+        ? "status"
+        : "none";
   const branch = project && d.branch.get(project.workspaceId);
   useLayoutEffect(() => {
     const el = input.current;
@@ -3130,15 +3359,7 @@ function Composer({
               {...{ user, project, model, provider, effort, selectedProfile }}
               select={select}
               existing={!!c}
-              thinkingSignal={
-                !live?.report
-                  ? undefined
-                  : live.has("thinking.text")
-                    ? "text"
-                    : live.has("thinking.status")
-                      ? "status"
-                      : "none"
-              }
+              thinkingSignal={signal}
               allowed={(id, level, agent) =>
                 agent !== provider
                   ? (live?.report?.composer?.handoffTargets?.includes(agent) ??
@@ -3215,7 +3436,8 @@ function Composer({
         </button>
         <button
           data-act="mode"
-          title={mode}
+          data-hint={msg(t, "pane.sessionPermissions") + " · " + mode}
+          aria-expanded={open?.name === "mode"}
           className={granted ? "elevated" : ""}
           aria-label={msg(t, "pane.sessionPermissions")}
           onClick={menu("mode")}
@@ -3226,6 +3448,19 @@ function Composer({
         </button>
         <button
           className="thinkPref"
+          aria-expanded={open?.name === "thinking"}
+          data-hint={
+            msg(t, "actions.thinkingDisplay") +
+            " · " +
+            msg(
+              t,
+              look.value.thinking === "compact"
+                ? "actions.compact"
+                : look.value.thinking === "fixed"
+                  ? "actions.full"
+                  : "models.statusOnly",
+            )
+          }
           aria-label={msg(t, "actions.thinkingDisplay")}
           onClick={menu("thinking")}
         >
@@ -3237,32 +3472,33 @@ function Composer({
         <button
           className="runDetails"
           aria-label={msg(t, "pane.runDetailsAndContext")}
-          title={[
-            (metric("rate.elapsed") === undefined
-              ? msg(t, "displaypanel.speed")
-              : msg(t, "pane.elapsedRate")) +
-              " · " +
-              (speed === undefined
-                ? msg(t, "pane.notReported")
-                : Number(speed.toFixed(2)) + " tok/s"),
-            msg(t, "displaypanel.contextUsed") +
-              " · " +
-              (percent == null
-                ? msg(t, "pane.notReported")
-                : contextPercent(percent)),
-          ].join("\n")}
+          data-hint={contextHint}
+          aria-description={contextHint}
           onClick={() => showPanel("context")}
         >
-          {speed !== undefined && <i>{Number(speed.toFixed(2))} tok/s</i>}
+          {speed !== undefined && (
+            <i>
+              {compact(
+                Number(speed.toFixed(2)) + " tok/s",
+                !!speedKey && estimated(speedKey),
+              )}
+            </i>
+          )}
           {(tokens !== undefined ||
             incoming !== undefined ||
             outgoing !== undefined) && (
             <span className="tokenCount">
               {tokens !== undefined
-                ? tokens + " tok"
+                ? compact(tokens + " tok", estimated("usage.total"))
                 : [
-                    incoming !== undefined ? "↑" + incoming : "",
-                    outgoing !== undefined ? "↓" + outgoing : "",
+                    incoming !== undefined
+                      ? "↑" +
+                        compact(String(incoming), estimated("usage.input"))
+                      : "",
+                    outgoing !== undefined
+                      ? "↓" +
+                        compact(String(outgoing), estimated("usage.output"))
+                      : "",
                   ]
                     .filter(Boolean)
                     .join(" ")}
@@ -3278,9 +3514,12 @@ function Composer({
           />
           {percent == null
             ? used !== undefined
-              ? used + " tok"
+              ? compact(used + " tok", estimated("context.used"))
               : "—"
-            : contextPercent(percent)}
+            : compact(
+                contextPercent(percent),
+                derivedEstimate("context.percent"),
+              )}
           <span className="detailText">{msg(t, "inspector.runDetails")}</span>
         </button>
       </div>
@@ -3308,16 +3547,19 @@ function Composer({
                       : msg(t, "pane.sessionPermissions")
             }
             anchor={open.anchor}
-            width={open.name === "mode" ? 336 : 286}
+            width={
+              open.name === "thinking" ? 318 : open.name === "mode" ? 336 : 286
+            }
             close={close}
             kind={["caps", "refs"].includes(open.name) ? "modal" : "menu"}
             restore={input.current}
           >
             {open.name === "thinking" ? (
-              <>
-                <Section>{msg(t, "actions.thinkingDisplay")}</Section>
-                <ThinkingChoices />
-              </>
+              <ThinkingMenu
+                close={close}
+                agent={provider && agentNames[provider]}
+                signal={signal}
+              />
             ) : open.name === "attach" ? (
               <>
                 <Option
@@ -3523,7 +3765,7 @@ function Composer({
                 </Section>
                 <Option
                   icon="shield"
-                  active={askSelected}
+
                   tail={tick(askSelected)}
                   label={msg(t, "pane.askWhenNeeded")}
                   detail={
@@ -3544,7 +3786,7 @@ function Composer({
                       ? msg(t, "pane.revokeReadAccessFirst")
                       : msg(t, "pane.viewOnlyInThisTabPauseSends")
                   }
-                  active={permission === "view"}
+
                   tail={tick(permission === "view")}
                   disabled={granted || !!preparing}
                   onClick={() => {
@@ -3560,7 +3802,7 @@ function Composer({
                       ? msg(t, "pane.requestNativePlanningForEachMessage")
                       : msg(t, "pane.unavailableForThisAgent")
                   }
-                  active={permission === "plan"}
+
                   tail={tick(permission === "plan")}
                   disabled={!planning || granted || !!preparing}
                   onClick={() => {
@@ -3574,7 +3816,7 @@ function Composer({
                   <Option
                     icon="spark"
                     label={msg(t, "pane.fullAccess")}
-                    active={!!automatic}
+
                     tail={tick(!!automatic)}
                     detail={
                       grantStatus ??
@@ -3596,6 +3838,12 @@ function Composer({
                       });
                     }}
                   />
+                )}
+                {granted && (
+                  <>
+                    <div className="rule" />
+                    <Section>{msg(t, "pane.grantedNow")}</Section>
+                  </>
                 )}
                 {grants?.unverified && (
                   <Option
@@ -3664,6 +3912,25 @@ function Composer({
                         />
                       )
                     )}
+                  </>
+                )}
+                {controls?.approval && (
+                  <>
+                    <div className="rule" />
+                    <Option
+                      icon="shield"
+                      label={msg(t, "pane.openApproval")}
+                      detail={msg(t, "pane.stillPending")}
+                      onClick={() => {
+                        close();
+                        requestAnimationFrame(() =>
+                          input.current
+                            ?.closest("[data-pane]")
+                            ?.querySelector(".approvalCard")
+                            ?.scrollIntoView({ block: "nearest" }),
+                        );
+                      }}
+                    />
                   </>
                 )}
               </>

@@ -663,3 +663,254 @@ select {
 [data-readings] ~ .card + details {
   margin-block-start: 14px;
 }
+
+/* One gutter follows the entire turn, including interrupted tool groups. */
+.conversation > .answer[data-turn] {
+  position: relative;
+  padding-inline-start: 36px;
+  min-width: 0;
+}
+.answer[data-turn]::before {
+  content: "";
+  position: absolute;
+  inset-block: 33px 6px;
+  inset-inline-start: 13px;
+  border-inline-start: 1px solid var(--edge);
+  pointer-events: none;
+}
+.answer[data-turn] > .agent {
+  margin-inline-start: -36px;
+  margin-bottom: 3px;
+  min-height: 27px;
+}
+.answer .agent small {
+  overflow-wrap: anywhere;
+}
+.answer .messageSource {
+  margin: 0 0 9px;
+}
+.answer .messageSource summary,
+.turnUsage summary {
+  width: fit-content;
+}
+.answer .trace {
+  margin: 8px 0;
+  padding: 0;
+}
+.answer .trace summary {
+  cursor: pointer;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 0;
+}
+.trace summary > svg {
+  flex: none;
+}
+.trace summary > small {
+  flex: none;
+  max-width: 52%;
+  line-height: 1.45;
+}
+.trace summary .chev {
+  height: 13px;
+  width: 13px;
+  transition: transform 0.16s;
+}
+.trace .toolBody {
+  position: relative;
+  margin: 4px 0 10px 26px;
+}
+.trace .toolBody .terminal {
+  margin: 0;
+  padding: 12px 40px 12px 14px;
+}
+.trace .toolBody button {
+  position: absolute;
+  inset-inline-end: 6px;
+  inset-block-start: 5px;
+}
+.turnDecision {
+  margin: 0 0 14px;
+}
+.turnUsage {
+  margin-top: 5px;
+}
+.answer .turnDecision + * {
+  margin-block-start: 12px;
+}
+.executionHead {
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.executionBody {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--wash);
+  border: 1px solid var(--line);
+  tab-size: 2;
+}
+.conversation .unresolved {
+  padding: 0;
+  background: none;
+  margin-block: 18px 6px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.unresolved strong {
+  color: var(--orange);
+}
+.unresolved p {
+  margin: 4px 0 12px;
+  color: var(--muted);
+}
+.workspaceNotice .banner {
+  max-width: 100%;
+  margin: 4px auto 0;
+  width: fit-content;
+  line-height: 1.6;
+  padding: 8px 14px;
+}
+@media (max-height: 680px) {
+  .blank .targetInfo {
+    position: static;
+    order: -1;
+    flex: none;
+    max-width: 100%;
+    padding: 10px 18px 0;
+  }
+}
+.targetInfo > * {
+  min-width: 0;
+}
+.targetInfo .cut {
+  max-width: 100%;
+}
+.creationStatus {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  position: absolute;
+  inset-block-start: 62px;
+  z-index: 1;
+  align-self: center;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: var(--soft-shadow);
+}
+#tip {
+  white-space: pre-line;
+  line-height: 1.6;
+  text-align: start;
+}
+.menu .signalHint {
+  padding: 6px 12px 9px;
+  line-height: 1.55;
+}
+.menu .optTitle {
+  overflow-wrap: anywhere;
+}
+.menu .option .grow {
+  min-width: 0;
+}
+.menu .option svg {
+  flex: none;
+}
+.markdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.markdown > * {
+  margin: 0;
+}
+.markdown > * + * {
+  margin-block-start: 12px;
+}
+.markdown > :first-child {
+  margin-block-start: 0;
+}
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.4;
+}
+.markdown h1 {
+  font-size: 1.45em;
+}
+.markdown h2 {
+  font-size: 1.24em;
+}
+.markdown h3 {
+  font-size: 1.12em;
+}
+.markdown :is(h4, h5, h6) {
+  font-size: 1em;
+}
+.markdown .replyLink {
+  overflow-wrap: anywhere;
+}
+.markdown li > :is(ul, ol) {
+  margin-block: 4px;
+}
+.markdown li.task {
+  list-style: none;
+}
+.markdown input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0 7px 0 -21px;
+  vertical-align: middle;
+  accent-color: var(--orange);
+}
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--edge);
+}
+.replyTable {
+  overflow: auto;
+  max-width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--edge);
+}
+.replyTable table {
+  width: 100%;
+  border-spacing: 0;
+  line-height: 1.6;
+  font-size: 0.93em;
+  font-variant-numeric: tabular-nums;
+}
+.replyTable :is(th, td) {
+  padding: 8px 13px;
+  min-width: 5em;
+  vertical-align: top;
+}
+.replyTable th {
+  background: var(--wash);
+  font-weight: 600;
+}
+.replyTable td {
+  border-block-start: 1px solid var(--line);
+}
+.replyTable tr > * + * {
+  border-inline-start: 1px solid var(--line);
+}
+.replyTable tbody tr:hover {
+  background: var(--wash);
+}
+@container (max-width:550px) {
+  .conversation > .answer[data-turn] {
+    padding-inline-start: 24px;
+  }
+  .answer[data-turn] > .agent {
+    margin-inline-start: -24px;
+  }
+  .answer[data-turn]::before {
+    inset-inline-start: 10px;
+  }
+  .answer .agent .glyph {
+    width: 21px;
+    height: 21px;
+  }
+  .replyTable :is(th, td) {
+    padding: 7px 10px;
+  }
+}

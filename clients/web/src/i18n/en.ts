@@ -1,4 +1,23 @@
 export const en = {
+  "models.previewLabel": "Preview live thinking",
+  "models.previewHelp": "Local example only · No request sent",
+  "models.previewFirst": "Read the sample price.",
+  "models.previewSecond": "Count the three items.",
+  "models.previewThird": "Multiply the price by three.",
+  "models.previewReply": "Example answer · 3 × 8 = 24",
+  "models.compactHint": "Preview the latest line. Click to expand.",
+  "models.fixedHint": "Expand live and follow new lines.",
+  "models.statusHint": "Show activity until thinking ends.",
+  "models.displaySettings": "Appearance and display",
+  "pane.grantedNow": "Allowed in this session",
+  "pane.openApproval": "Review pending request",
+  "pane.stillPending": "Changing modes leaves pending requests open.",
+  "reading.awaitApproval": "Turn waiting for approval",
+  "reading.awaitResult": "Awaiting result",
+  "reading.noOutput": "No output reported",
+  "reading.runCommand": "Run command",
+  "reading.editFiles": "Edit files",
+  "reading.hostTool": "Host tool",
   "actions.transferMissing":
     "Check that you still have access to the session, destination and selected files.",
   "actions.transferConflict":
