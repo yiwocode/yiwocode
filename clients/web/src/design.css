@@ -435,6 +435,14 @@ kbd {
   font: bold 13px system-ui;
   flex: none;
 }
+.avatar::after {
+  content: attr(data-initial);
+}
+.avatar.mini {
+  width: 27px;
+  height: 27px;
+  font: 700 12.5px system-ui;
+}
 .dot {
   display: inline-block;
   width: 7px;
@@ -551,16 +559,25 @@ kbd {
   overflow-wrap: anywhere;
 }
 .user {
-  margin: 0 0 27px auto;
-  max-width: 88%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 9px;
+  margin: 0 0 27px;
+  max-width: 100%;
+}
+.userBubble {
   width: fit-content;
+  max-width: min(88%, calc(100% - 36px));
+  min-width: 0;
   background: var(--soft);
   border-radius: 18px 18px 5px 18px;
   padding: 11px 17px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-size: 14px;
 }
-.user small {
+.userBubble small {
   display: block;
   margin-bottom: 5px;
 }
@@ -587,17 +604,71 @@ kbd {
   width: 17px;
   height: 17px;
 }
-.agent .glyph {
-  background: #222428;
-  color: white;
+.glyph img {
+  display: block;
+  width: 17px;
+  height: 17px;
+  object-fit: contain;
 }
 .glyph.tiny {
   width: 19px;
   height: 19px;
 }
-.tiny svg {
+.glyph.tiny svg,
+.glyph.tiny img {
   width: 13px;
   height: 13px;
+}
+.glyph.codex {
+  background: #10a37f;
+  color: #fff;
+}
+.glyph.claude {
+  background: #d97757;
+  color: #fff;
+}
+.glyph.pi {
+  background: #fff;
+  color: #242729;
+  box-shadow: inset 0 0 0 1px #00000014;
+}
+.glyph.rpi {
+  background: #287e68;
+  color: #fff;
+}
+.glyph.agy {
+  background: #fff;
+  color: #242729;
+  box-shadow: inset 0 0 0 1px #00000014;
+}
+.glyph.grok {
+  background: #111214;
+  color: #fff;
+}
+.glyph.grok img {
+  filter: brightness(0) invert(1);
+}
+.glyph.acp {
+  background: #383d47;
+  color: #fff;
+}
+.glyph.acp svg {
+  width: 21px;
+  height: 21px;
+}
+.glyph.tiny.acp svg {
+  width: 15px;
+  height: 15px;
+}
+.glyph.rpi::after {
+  content: "R";
+  font:
+    700 14px/1 Inter,
+    system-ui,
+    sans-serif;
+}
+.glyph.tiny.rpi::after {
+  font-size: 10px;
 }
 .answer {
   color: var(--text);
@@ -718,6 +789,9 @@ details[open] > summary .chev {
 .responseActions {
   gap: 1px;
   margin: 9px 0 0 -5px;
+}
+.answer.pendingActions {
+  padding-bottom: 40px;
 }
 .responseActions svg {
   width: 15px;
@@ -1369,8 +1443,8 @@ select {
     font-size: 14px;
     padding-top: 22px;
   }
-  .user {
-    max-width: 94%;
+  .userBubble {
+    max-width: min(94%, calc(100% - 36px));
     padding: 10px 14px;
   }
   .bar {
@@ -1656,7 +1730,7 @@ select {
   transition: none !important;
 }
 .answer p,
-.conversation > .user {
+.conversation > .user .userBubble {
   font-size: var(--chatSize);
 }
 .patchTop button.grow {
@@ -1855,7 +1929,7 @@ button.selectedChoice,
     display: none;
   }
   .answer p,
-  .conversation > .user {
+  .conversation > .user .userBubble {
     font-size: min(var(--chatSize), 16px);
   }
 }

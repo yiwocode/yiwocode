@@ -47,7 +47,15 @@ import {
   type Entry,
   type Filter,
 } from "./navigation";
-import { Icon, logo, more, spacer, down, type SymbolName } from "./Symbols";
+import {
+  Avatar,
+  Icon,
+  logo,
+  more,
+  spacer,
+  down,
+  type SymbolName,
+} from "./Symbols";
 import {
   useText,
   Tool,
@@ -975,9 +983,7 @@ function Sidebar() {
           className="account"
           onClick={(e) => menu("account", e.currentTarget)}
         >
-          <span className="avatar">
-            {Array.from(user.username)[0]?.toUpperCase()}
-          </span>
+          <Avatar name={user.username} />
           <span className="cut grow strong">
             {user.username}
             <small>

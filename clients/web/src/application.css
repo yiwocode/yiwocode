@@ -647,14 +647,6 @@ select {
   padding-inline-start: 36px;
   min-width: 0;
 }
-.answer[data-turn]::before {
-  content: "";
-  position: absolute;
-  inset-block: 33px 6px;
-  inset-inline-start: 13px;
-  border-inline-start: 1px solid var(--edge);
-  pointer-events: none;
-}
 .answer[data-turn] > .agent {
   margin-inline-start: -36px;
   margin-bottom: 3px;
@@ -876,12 +868,13 @@ select {
   .answer[data-turn] > .agent {
     margin-inline-start: -24px;
   }
-  .answer[data-turn]::before {
-    inset-inline-start: 10px;
-  }
-  .answer .agent .glyph {
+  .answer .agent .glyph,
+  .conversation > .user .avatar.mini {
     width: 21px;
     height: 21px;
+  }
+  .conversation > .user .avatar.mini {
+    font-size: 10px;
   }
   .replyTable :is(th, td) {
     padding: 7px 10px;

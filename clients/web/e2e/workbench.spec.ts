@@ -1227,7 +1227,7 @@ test("thinking and display", async ({ page }) => {
         .evaluate(
           (el) => getComputedStyle(el, "::before").borderInlineStartWidth,
         ),
-    ).toBe("1px");
+    ).toBe("0px");
     await expect(peek).toHaveAttribute("aria-expanded", "true");
     await expect.poll(bottom).toBeLessThan(3);
     await body.press("Home");

@@ -73,7 +73,7 @@ import {
   type Target,
   type Provider,
 } from "./native";
-import { Icon, logo, Glyph, down, more, spacer } from "./Symbols";
+import { Avatar, Icon, logo, Glyph, down, more, spacer } from "./Symbols";
 import { Tool, Popup, Option, Section, toast, useText } from "./UI";
 import {
   level,
@@ -950,7 +950,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
   const needsStart = !!state.native && !state.active && !c.readOnly;
   const checkingStart = needsStart && (!connected || report.loading);
   const [slow, setSlow] = useState(false);
-  const waiting = !connected || checkingStart;
+  const waiting = !connected;
   useEffect(() => {
     if (!waiting) {
       setSlow(false);
@@ -959,7 +959,6 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     const timer = window.setTimeout(() => setSlow(true), 450);
     return () => window.clearTimeout(timer);
   }, [waiting]);
-
   const unavailable = needsStart && !report.has("turn.start");
   const blocked =
     missingAgent ||
@@ -1420,153 +1419,156 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         const receipt = saved.receipts.get(m.turnId);
         return m.role === "user" ? (
           <div key={k} data-item={m.itemId} data-seq={row.seq} className="user">
-            <span className="requestText">{printable(m.text)}</span>
-            {m.source && (
-              <details className="small">
-                <summary>{msg(t, "pane.messageSource")}</summary>
-                <bdi>{printable(m.source)}</bdi>
-              </details>
-            )}
-            {receipt && (
-              <details>
-                <summary>
-                  {msg(t, "pane.attachmentReceipt")} · {receipt.files.length}
-                </summary>
-                {receipt.files.map((f, i) => (
-                  <div key={i}>
-                    {f.project ? msg(t, "pane.project") : msg(t, "pane.device")}{" "}
-                    · {printable(f.name)}
-                    <p>SHA-256 · {f.digest}</p>
-                    {f.version && (
-                      <p>
-                        {msg(t, "pane.version")} · {f.version}
-                      </p>
-                    )}
-                  </div>
-                ))}
-                {state.messages.some(
-                  (reply) => reply.turnId === m.turnId && reply.role !== "user",
-                )
-                  ? msg(t, "pane.agentRepliedToThisTurn")
-                  : msg(t, "pane.recordedByServerAgentReceiptUnconfirmed")}
-              </details>
-            )}
+            <div className="userBubble">
+              <span className="requestText">{printable(m.text)}</span>
+              {m.source && (
+                <details className="small">
+                  <summary>{msg(t, "pane.messageSource")}</summary>
+                  <bdi>{printable(m.source)}</bdi>
+                </details>
+              )}
+              {receipt && (
+                <details>
+                  <summary>
+                    {msg(t, "pane.attachmentReceipt")} · {receipt.files.length}
+                  </summary>
+                  {receipt.files.map((f, i) => (
+                    <div key={i}>
+                      {f.project
+                        ? msg(t, "pane.project")
+                        : msg(t, "pane.device")}{" "}
+                      · {printable(f.name)}
+                      <p>SHA-256 · {f.digest}</p>
+                      {f.version && (
+                        <p>
+                          {msg(t, "pane.version")} · {f.version}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                  {state.messages.some(
+                    (reply) =>
+                      reply.turnId === m.turnId && reply.role !== "user",
+                  )
+                    ? msg(t, "pane.agentRepliedToThisTurn")
+                    : msg(t, "pane.recordedByServerAgentReceiptUnconfirmed")}
+                </details>
+              )}
+            </div>
+            <Avatar name={user.username} small />
           </div>
         ) : (
           <div key={k} data-item={m.itemId} data-seq={row.seq}>
             <Answer value={m.text} />
+            {whole && !state.shared && (
+              <ReplyChanges
+                locate={(turn, path) => {
+                  if (path) saved.review.patch = { turn, path };
+                  else delete saved.review.patch;
+                  d.reviewReply(state.sid, turn);
+                }}
+                activity={state.activity}
+                latest={m.turnId}
+                t={t}
+              />
+            )}
             {whole && state.active?.turnId !== m.turnId && (
-              <>
-                {!state.shared && (
-                  <ReplyChanges
-                    locate={(turn, path) => {
-                      if (path) saved.review.patch = { turn, path };
-                      else delete saved.review.patch;
-                      d.reviewReply(state.sid, turn);
-                    }}
-                    activity={state.activity}
-                    latest={m.turnId}
-                    t={t}
-                  />
+              <div className="row responseActions">
+                <Tool
+                  icon="copy"
+                  label={msg(t, "pane.copyReply")}
+                  onClick={() => copyText(whole, t)}
+                />
+                {!c.readOnly && (
+                  <>
+                    <Tool
+                      icon="quote"
+                      label={msg(t, "pane.quoteInMessage")}
+                      onClick={() => {
+                        edit(
+                          saved.data.composition.draft +
+                            whole
+                              .split("\n")
+                              .map((s) => "> " + s)
+                              .join("\n") +
+                            "\n",
+                        );
+                        composer.current?.focus();
+                      }}
+                    />
+                    <Tool
+                      icon="retry"
+                      label={msg(t, "pane.reviewOriginalRequestInDraft")}
+                      disabled={
+                        hasDraft || !!files.length || !!submitted || preparing
+                      }
+                      onClick={() => {
+                        const prior = state.messages.find(
+                          (x) => x.role === "user" && x.turnId === m.turnId,
+                        );
+                        if (
+                          !prior ||
+                          (prior.source?.split(" · ")[3] &&
+                            prior.source.split(" · ")[3] !== state.bindingId) ||
+                          (binding && binding !== state.bindingId)
+                        )
+                          return toast(
+                            msg(t, "pane.originalRequestUnavailable"),
+                          );
+                        const record = saved.data.records?.find(
+                          (r) => r.turnId === m.turnId,
+                        );
+                        const annotations =
+                          /^(?:\n\[Context: \d+\])?(?:\n\[Model: [^\n]+\])?(?:\n\[Reasoning: [^\n]+\])?$/;
+                        const verified =
+                          record &&
+                          prior.text.length >= record.length &&
+                          annotations.test(prior.text.slice(record.length));
+                        if (
+                          !verified &&
+                          /\n\[(?:Context|Model|Reasoning): [^\n]+\]$/.test(
+                            prior.text,
+                          )
+                        )
+                          return toast(msg(t, "pane.missingOriginal"));
+                        // Restore a single turn, including its lack of overrides.
+                        // Never inherit a later model or live delivery selection.
+                        if (!verified || !record.inputs.effort)
+                          saved.save({ modelChoice: undefined });
+                        c.compose({
+                          draft: verified
+                            ? prior.text.slice(0, record.length)
+                            : prior.text,
+                          inputs: verified
+                            ? reviewInputs(record.inputs)
+                            : undefined,
+                          delivery: undefined,
+                        });
+                        composer.current?.focus();
+                        toast(
+                          msg(
+                            t,
+                            "pane.checkTheTargetAttachmentsAndTurnSettings",
+                          ),
+                        );
+                      }}
+                    />
+                    <Tool
+                      icon="split"
+                      label={msg(t, "pane.continueAlongside")}
+                      disabled={
+                        missingAgent ||
+                        !c.ready ||
+                        !target ||
+                        !project ||
+                        creating
+                      }
+                      onClick={() => void alongside(whole)}
+                    />
+                  </>
                 )}
-                <div className="row responseActions">
-                  <Tool
-                    icon="copy"
-                    label={msg(t, "pane.copyReply")}
-                    onClick={() => copyText(whole, t)}
-                  />
-                  {!c.readOnly && (
-                    <>
-                      <Tool
-                        icon="quote"
-                        label={msg(t, "pane.quoteInMessage")}
-                        onClick={() => {
-                          edit(
-                            saved.data.composition.draft +
-                              whole
-                                .split("\n")
-                                .map((s) => "> " + s)
-                                .join("\n") +
-                              "\n",
-                          );
-                          composer.current?.focus();
-                        }}
-                      />
-                      <Tool
-                        icon="retry"
-                        label={msg(t, "pane.reviewOriginalRequestInDraft")}
-                        disabled={
-                          hasDraft || !!files.length || !!submitted || preparing
-                        }
-                        onClick={() => {
-                          const prior = state.messages.find(
-                            (x) => x.role === "user" && x.turnId === m.turnId,
-                          );
-                          if (
-                            !prior ||
-                            (prior.source?.split(" · ")[3] &&
-                              prior.source.split(" · ")[3] !==
-                                state.bindingId) ||
-                            (binding && binding !== state.bindingId)
-                          )
-                            return toast(
-                              msg(t, "pane.originalRequestUnavailable"),
-                            );
-                          const record = saved.data.records?.find(
-                            (r) => r.turnId === m.turnId,
-                          );
-                          const annotations =
-                            /^(?:\n\[Context: \d+\])?(?:\n\[Model: [^\n]+\])?(?:\n\[Reasoning: [^\n]+\])?$/;
-                          const verified =
-                            record &&
-                            prior.text.length >= record.length &&
-                            annotations.test(prior.text.slice(record.length));
-                          if (
-                            !verified &&
-                            /\n\[(?:Context|Model|Reasoning): [^\n]+\]$/.test(
-                              prior.text,
-                            )
-                          )
-                            return toast(msg(t, "pane.missingOriginal"));
-                          // Restore a single turn, including its lack of overrides.
-                          // Never inherit a later model or live delivery selection.
-                          if (!verified || !record.inputs.effort)
-                            saved.save({ modelChoice: undefined });
-                          c.compose({
-                            draft: verified
-                              ? prior.text.slice(0, record.length)
-                              : prior.text,
-                            inputs: verified
-                              ? reviewInputs(record.inputs)
-                              : undefined,
-                            delivery: undefined,
-                          });
-                          composer.current?.focus();
-                          toast(
-                            msg(
-                              t,
-                              "pane.checkTheTargetAttachmentsAndTurnSettings",
-                            ),
-                          );
-                        }}
-                      />
-                      <Tool
-                        icon="split"
-                        label={msg(t, "pane.continueAlongside")}
-                        disabled={
-                          missingAgent ||
-                          !c.ready ||
-                          !target ||
-                          !project ||
-                          creating
-                        }
-                        onClick={() => void alongside(whole)}
-                      />
-                    </>
-                  )}
-                  {duration(m.turnId)}
-                </div>
-              </>
+                {duration(m.turnId)}
+              </div>
             )}
           </div>
         );
@@ -1696,10 +1698,14 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         providers.find((p) => p === origin) ??
         (same ? target?.provider : undefined);
       const time = timing.get(id)?.start ?? (at ? Date.parse(at) : NaN);
+      const replying =
+        state.active?.turnId === id &&
+        !!replies.get(id) &&
+        [...replies.get(id)!.text.values()].some(Boolean);
       rendered.push(
         <article
           key={first ? "turn-" + id : "continued-" + rendered.length}
-          className="answer"
+          className={"answer" + (replying ? " pendingActions" : "")}
           data-turn={id}
         >
           {first && (
@@ -1834,6 +1840,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     secondary,
     project?.workspaceId,
     d.peer,
+    user.username,
   ]);
   return (
     <div
@@ -1947,24 +1954,21 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
           ) : (
             <div className="paper conversation">
               {timeline}
-              {launching && !submitted && !state.through && !state.active && (
-                <div className="small mute row" role="status">
-                  <i className="spin" />
-                  {msg(t, "pane.checkStart")}
-                </div>
-              )}
               {sending && submitted && (
                 <div className="user" data-pending={submitted.command}>
-                  {printable(submitted.value)}
-                  <small role="status">
-                    {" "}
-                    ·{" "}
-                    {submitted.turnId
-                      ? msg(t, "pane.accepted")
-                      : c.pending
-                        ? msg(t, "pane.sending")
-                        : msg(t, "pane.checkingDelivery")}
-                  </small>
+                  <div className="userBubble">
+                    {printable(submitted.value)}
+                    <small role="status">
+                      {" "}
+                      ·{" "}
+                      {submitted.turnId
+                        ? msg(t, "pane.accepted")
+                        : c.pending
+                          ? msg(t, "pane.sending")
+                          : msg(t, "pane.checkingDelivery")}
+                    </small>
+                  </div>
+                  <Avatar name={user.username} small />
                 </div>
               )}
               {state.active?.state === "unknown" && (
@@ -2184,11 +2188,6 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                 <button onClick={() => c.checkReceipt("draft")}>
                   {msg(t, "inspector.checkReceipt")}
                 </button>
-              </div>
-            )}
-            {checkingStart && connected && slow && !launching && (
-              <div role="status" className="info small">
-                {msg(t, "pane.checkStart")}
               </div>
             )}
             {missingAgent ? (
