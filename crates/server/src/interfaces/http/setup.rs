@@ -80,6 +80,7 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
     pub(super) async fn protected_proof(
         &mut self,
         actor: &PasswordSession,
+        listener: std::net::SocketAddr,
         data: &[u8],
         peer: IpAddr,
         verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
@@ -103,7 +104,7 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
             .map_err(public)?;
         let response = json!({"action":action, "recentAuth":format!("{}.{}",proof.expires,hex(proof.secret.as_slice())),
                        "expiresAt":timestamp(proof.expires_at())?});
-        self.contexts.remember_proofs(proof);
+        self.contexts.remember_proofs(listener, proof);
         Ok(Response::new(response.to_string()))
     }
 

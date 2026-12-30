@@ -16,6 +16,7 @@ use crate::application::login::{
 };
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use zeroize::Zeroizing;
@@ -73,6 +74,61 @@ pub(crate) struct Tls {
     pub acceptor: tokio_rustls::TlsAcceptor,
 }
 
+pub(crate) struct TlsBindings {
+    pub primary: Tls,
+    pub extra: Option<(SocketAddr, Tls)>,
+}
+
+struct Listener<'config> {
+    socket: TcpListener,
+    address: SocketAddr,
+    tls: Option<&'config Tls>,
+}
+
+impl<'config> Listener<'config> {
+    async fn bind(listen: SocketAddr, tls: Option<&'config Tls>) -> Result<Self, ListenerError> {
+        let proxy = tls.and_then(|t| t.proxy);
+        if (tls.is_none() || proxy.is_some()) && !listen.ip().is_loopback() {
+            return Err(ListenerError::Bind(io::ErrorKind::PermissionDenied.into()));
+        }
+        let socket = TcpListener::bind(listen)
+            .await
+            .map_err(ListenerError::Bind)?;
+        let address = socket.local_addr().map_err(ListenerError::Address)?;
+        Ok(Self {
+            socket,
+            address,
+            tls,
+        })
+    }
+
+    fn ready(&self) -> serde_json::Value {
+        let mut value = serde_json::json!({"listen":self.address});
+        if let Some(tls) = self.tls {
+            value["scheme"] = "https".into();
+            value["host"] = tls.host.as_str().into();
+            if let Some(proxy) = tls.proxy {
+                value["proxyPort"] = proxy.port.into();
+            }
+        }
+        value
+    }
+
+    async fn accept<'a>(
+        &'a self,
+        extra: Option<&'a Self>,
+    ) -> (&'a Self, io::Result<(tokio::net::TcpStream, SocketAddr)>) {
+        // Select fairly across bindings while keeping a single connection budget.
+        match extra {
+            None => (self, self.socket.accept().await),
+            Some(other) => tokio::select! {
+                result=self.socket.accept()=>(self,result),
+                result=other.socket.accept()=>(other,result),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Endpoint<'a> {
     Local(std::net::SocketAddr),
@@ -89,7 +145,7 @@ pub(crate) async fn serve<
         + PlaybackStore
         + crate::application::login::SetupStore,
 >(
-    (listen, tls, server_id): (std::net::SocketAddr, Option<Tls>, Option<&str>),
+    (listen, tls, server_id): (SocketAddr, Option<TlsBindings>, Option<&str>),
     publish: impl FnOnce(std::net::SocketAddr, bool) -> io::Result<F>,
     auto_mock: bool,
     handoff: crate::application::login::delivery::Receive,
@@ -131,29 +187,23 @@ pub(crate) async fn serve<
     } else {
         None
     };
-    let proxy = tls.as_ref().and_then(|t| t.proxy);
-    if (tls.is_none() || proxy.is_some()) && !listen.ip().is_loopback() {
-        return Err(ListenerError::Bind(io::ErrorKind::PermissionDenied.into()));
-    }
-    let listener = TcpListener::bind(listen)
-        .await
-        .map_err(ListenerError::Bind)?;
-    let address = listener.local_addr().map_err(ListenerError::Address)?;
-    let ready = match &tls {
-        Some(tls) if let Some(proxy) = proxy => {
-            serde_json::json!({"event":"ready", "listen":address, "scheme":"https", "host":tls.host, "proxyPort":proxy.port})
-        }
-        Some(tls) => {
-            serde_json::json!({"event":"ready", "listen":address, "scheme":"https", "host":tls.host})
-        }
-        None => serde_json::json!({"event":"ready", "listen":address}),
+    let secure = tls.is_some();
+    let listener = Listener::bind(listen, tls.as_ref().map(|t| &t.primary)).await?;
+    let extra = match tls.as_ref().and_then(|t| t.extra.as_ref()) {
+        Some((address, tls)) => Some(Listener::bind(*address, Some(tls)).await?),
+        None => None,
     };
-    let stop = publish(address, tls.is_some()).map_err(ListenerError::Ready)?;
+    let mut ready = listener.ready();
+    ready["event"] = "ready".into();
+    if let Some(binding) = &extra {
+        ready["extra"] = binding.ready();
+    }
+    let stop = publish(listener.address, secure).map_err(ListenerError::Ready)?;
     writeln!(io::stdout(), "{ready}").map_err(ListenerError::Ready)?;
 
     // Borrow the one service for the lifetime of this listener. Dropping the
     // set cancels every remaining connection before bootstrap closes SQLite.
-    let api = http::Api::new(login, verify, handoff, server_id.filter(|_| tls.is_none()));
+    let api = http::Api::new(login, verify, handoff, server_id.filter(|_| !secure));
     let (shutdown, stopping) = tokio::sync::watch::channel(());
     let mut clients = FuturesUnordered::new();
     // Drop the actual worker, including any held service guard, before
@@ -177,10 +227,11 @@ pub(crate) async fn serve<
                 result=&mut expiry=>return result.map_err(ListenerError::Playback),
                 result=&mut worker, if auto_mock=>return result.map_err(ListenerError::Playback),
                 Some(()) = clients.next(), if !clients.is_empty() => {}
-                accepted = listener.accept(), if clients.len() < MAX_CONNECTIONS => {
+                (binding,accepted) = listener.accept(extra.as_ref()), if clients.len() < MAX_CONNECTIONS => {
+                    let tls=binding.tls;
                     match accepted {
-                        Ok((stream, peer)) if accepts_peer(proxy, peer.ip()) => {
-                            clients.push(api.serve(stream, address, tls.as_ref(), peer.ip(), stopping.clone()));
+                        Ok((stream, peer)) if accepts_peer(tls.and_then(|t|t.proxy), peer.ip()) => {
+                            clients.push(api.serve(stream, binding.address, tls, peer.ip(), stopping.clone()));
                         }
                         Ok(_) => {}
                         Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,
@@ -190,6 +241,7 @@ pub(crate) async fn serve<
             }
         }
     }
+    drop(extra);
     drop(listener);
     let _ = shutdown.send(());
     let drain = async { while clients.next().await.is_some() {} };

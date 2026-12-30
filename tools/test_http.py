@@ -80,6 +80,7 @@ class HttpTests(unittest.TestCase):
         harness.service_input = getattr(self, "service_input", None)
         harness.env.update(getattr(self, "service_settings", {}))
         proc, address = harness.start(*args)
+        self.ready = harness.ready
         self.server_process = proc
 
         def restart(*replacement):
@@ -273,6 +274,106 @@ class HttpTests(unittest.TestCase):
         with closing(sqlite3.connect(database)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM step_up_audit WHERE "
                                         "action='settings.change' AND outcome='success'").fetchone(), (2,))
+
+    @unittest.skipUnless(shutil.which("openssl"), "TLS fixture requires OpenSSL")
+    def test_additional_tls_origin(self):
+        import socket
+        import test_socket
+
+        harness = test_server.ServerTests()
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        args = tls_fixture(harness.root)
+        listener = ["--tls-extra-listen", "127.0.0.1:0"]
+        name = ["--tls-extra-host", "service.test"]
+        harness.reject(*args, *listener, reason="tls")
+        harness.reject(*args, *name, reason="tls")
+        harness.reject(*args, *listener, name[0], "other.test", reason="tls")
+        harness.reject(*args, listener[0], "[::]:0", *name, reason="tls")
+        harness.reject(*args, *listener, *name, "--trusted-proxy", "127.0.0.1",
+                       "--proxy-port", "443", "--proxy-ca-file", harness.root / "ca.pem", reason="tls")
+
+        family, ip = socket.AF_INET, "127.0.0.1"
+        if socket.has_ipv6:
+            try:
+                with socket.socket(socket.AF_INET6) as probe:
+                    probe.bind(("::1", 0))
+                family, ip = socket.AF_INET6, "::1"
+            except OSError:
+                pass
+        literal = "[::1]" if family == socket.AF_INET6 else ip
+        address, database = self.instance(*args, listener[0], f"{literal}:0", *name)
+        secondary = self.ready["extra"]
+        port = int(secondary["listen"].rsplit(":", 1)[1])
+        self.assertEqual(secondary, dict(listen=f"{literal}:{port}", scheme="https", host="service.test"))
+        self.test_tls = ssl.create_default_context(cafile=str(harness.root / "ca.pem"))
+        self.request(address, "health", 200)
+        self.request(address, "health", 403, {"Host": f"service.test:{address[1]}"})
+        endpoint = ("service.test", port)
+        resolve = socket.getaddrinfo(ip, port, family, socket.SOCK_STREAM)
+        with patch("socket.getaddrinfo", return_value=resolve):
+            self.request(endpoint, "health", 200, {"Origin": f"https://service.test:{port}"})
+            self.request(endpoint, "health", 403, {"Host": f"127.0.0.1:{port}"})
+            self.request(endpoint, "health", 403, {"Origin": f"https://127.0.0.1:{address[1]}"})
+            self.request(endpoint, "server", 401)
+            cli = dict(username="admin", password="fixture-password", clientKind="cli")
+            result, _ = self.request(endpoint, "auth/login", 200, {}, cli)
+            bearer = {"Authorization": "Bearer " + result["accessToken"]}
+            ticket, _ = self.request(endpoint, "auth/ws-ticket", 200, bearer, b"")
+            ws = test_socket.Socket(self, endpoint, tls=self.test_tls)
+            self.assertEqual(ws.auth(ticket["ticket"])["type"], "auth.authenticated")
+            ws.stream.close()
+            ws.conn.close()
+        self.request(address, "auth/logout", 204, bearer, b"")
+        with patch("socket.getaddrinfo", return_value=resolve):
+            self.request(endpoint, "server", 401, bearer)
+        self.restart(*args)
+        with socket.socket(family) as released:
+            released.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            released.bind((ip, port))
+        harness.stop(self.server_process)
+        harness.env["YIWO_DATA_DIR"] = str(database.parent)
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen()
+            conflict = f"127.0.0.1:{occupied.getsockname()[1]}"
+            harness.reject(*args, listener[0], conflict, *name, reason="bind")
+
+    @unittest.skipUnless(shutil.which("openssl"), "TLS fixture requires OpenSSL")
+    def test_recent_auth_stays_on_issuing_listener(self):
+        harness = test_server.ServerTests()
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        args = tls_fixture(harness.root)
+        first, _ = self.instance(*args, "--tls-extra-listen", "127.0.0.1:0",
+                                 "--tls-extra-host", "127.0.0.1")
+        second = ("127.0.0.1", int(self.ready["extra"]["listen"].rsplit(":", 1)[1]))
+        self.test_tls = ssl.create_default_context(cafile=str(harness.root / "ca.pem"))
+        session, _ = self.request(first, "auth/login", 200, {},
+                                  dict(username="admin", password="fixture-password", clientKind="cli"))
+        actor = {"Authorization": "Bearer " + session["accessToken"]}
+        actor["X-Yiwo-Server"] = self.request(first, "server", 200, actor)[0]["serverId"]
+
+        def reauthenticate(address, action):
+            grant, _ = self.request(address, "auth/reauth", 200, actor,
+                                    dict(action=action, password="fixture-password"))
+            return {**actor, "X-Recent-Auth": grant["recentAuth"], "Idempotency-Key": action}
+
+        original = self.request(first, "settings", 200, actor)[0]
+        headers = {**reauthenticate(second, "settings"), "If-Match": '"1"'}
+        body = dict(changes=dict(activeTurns=1))
+        self.request(first, "settings", 403, headers, body, method="PATCH")
+        self.assertEqual(self.request(second, "settings", 200, actor)[0], original)
+        saved, _ = self.request(second, "settings", 200, headers, body, method="PATCH")
+        self.assertEqual(saved["revision"], 2)
+
+        devices = self.request(first, "devices", 200, actor)[0]
+        target = "devices/" + devices["items"][0]["loginId"]
+        proof = reauthenticate(first, "revokeDevice")
+        self.request(second, target, 403, proof, method="DELETE")
+        self.assertEqual(self.request(first, "devices", 200, actor)[0], devices)
+        self.request(first, target, 204, proof, method="DELETE")
+        self.request(second, "server", 401, actor)
 
     @unittest.skipUnless(shutil.which("openssl"), "TLS fixture requires OpenSSL")
     def test_network_tls(self):

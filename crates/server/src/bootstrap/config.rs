@@ -71,6 +71,10 @@ pub(crate) enum ConfigError {
     )]
     TlsOptions,
     #[error(
+        "tls: use --tls-extra-listen IP:PORT and --tls-extra-host HOST together with direct TLS and a concrete address"
+    )]
+    ExtraTls,
+    #[error(
         "proxy: require loopback TLS, --trusted-proxy IP, --proxy-port PORT and --proxy-ca-file PATH"
     )]
     Proxy,
@@ -214,6 +218,8 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             Some("--trusted-proxy") => ("proxy_ip", ConfigError::Proxy),
             Some("--proxy-port") => ("proxy_port", ConfigError::Proxy),
             Some("--proxy-ca-file") => ("proxy_ca", ConfigError::Proxy),
+            Some("--tls-extra-listen") => ("tls_extra_listen", ConfigError::ExtraTls),
+            Some("--tls-extra-host") => ("tls_extra_host", ConfigError::ExtraTls),
             Some("--tls-host") => ("tls_host", ConfigError::TlsOptions),
             Some("--tls-cert-file") => ("tls_cert", ConfigError::TlsOptions),
             Some("--tls-key-file") => ("tls_key", ConfigError::TlsOptions),
@@ -271,7 +277,21 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         };
         required("listen")?;
         required("mfa_key_file")?;
+        let extra = match (flags.get("tls_extra_listen"), flags.get("tls_extra_host")) {
+            (None, None) => None,
+            (Some(address), Some(host)) if proxy.is_none() && !host.trim().is_empty() => {
+                let address = address
+                    .parse::<SocketAddr>()
+                    .map_err(ConfigError::Address)?;
+                if address.ip().is_unspecified() || address.ip().is_multicast() {
+                    return Err(ConfigError::ExtraTls);
+                }
+                Some((address, host.clone()))
+            }
+            _ => return Err(ConfigError::ExtraTls),
+        };
         Some(super::tls::Files {
+            extra,
             proxy,
             host: required("tls_host")?.clone(),
             cert: required("tls_cert")?.into(),

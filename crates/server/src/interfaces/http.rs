@@ -223,12 +223,19 @@ where
                         Some(proxy) => super::Endpoint::Proxy(&tls.host, proxy.port),
                         None => super::Endpoint::Secure(&tls.host, address.port()),
                     };
-                    self.connection(stream, endpoint, peer, stopping).await;
+                    self.connection(stream, endpoint, address, peer, stopping)
+                        .await;
                 }
             }
             None => {
-                self.connection(stream, super::Endpoint::Local(address), peer, stopping)
-                    .await
+                self.connection(
+                    stream,
+                    super::Endpoint::Local(address),
+                    address,
+                    peer,
+                    stopping,
+                )
+                .await
             }
         }
     }
@@ -237,6 +244,7 @@ where
         &self,
         stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         endpoint: super::Endpoint<'_>,
+        listener: SocketAddr,
         peer: IpAddr,
         stopping: tokio::sync::watch::Receiver<()>,
     ) {
@@ -249,7 +257,7 @@ where
                 .as_deref()
                 .filter(|scope| request::local_web(&mut request, scope));
             let mut reply = self
-                .route(request, endpoint, peer, &upgrade, &extended)
+                .route(request, endpoint, listener, peer, &upgrade, &extended)
                 .await
                 .unwrap_or_else(response::error);
             if let Some(scope) = scope
@@ -306,6 +314,7 @@ where
         &self,
         request: Request<Incoming>,
         endpoint: super::Endpoint<'_>,
+        listener: SocketAddr,
         peer: IpAddr,
         upgrade: &std::cell::Cell<Option<socket::Upgrade>>,
         extended: &std::cell::Cell<u64>,
@@ -515,7 +524,7 @@ where
                 if path == "auth/reauth" && setup::protected_action(&data)? {
                     let actor = state.authenticate(transport, true).await?;
                     return state
-                        .protected_proof(&actor, &data, peer, &self.verify)
+                        .protected_proof(&actor, listener, &data, peer, &self.verify)
                         .await;
                 }
                 if !state.flow.store.factor_support() {
@@ -612,7 +621,9 @@ where
                     return Ok(reply);
                 }
                 if let Some(route) = admin {
-                    return state.administration(&session, &request, route, &data).await;
+                    return state
+                        .administration(&session, listener, &request, route, &data)
+                        .await;
                 }
                 if path == "notifications" || notifications::target(path).is_some() {
                     return state.notifications(&session, &request, path).await;
@@ -644,7 +655,7 @@ where
                     return Ok(read_grants::response(key, current));
                 }
                 if path == "settings" {
-                    return state.settings(&session, &request, &data).await;
+                    return state.settings(&session, listener, &request, &data).await;
                 }
                 if method == Method::POST
                     && let Some(key) = path
