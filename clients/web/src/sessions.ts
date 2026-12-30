@@ -239,12 +239,12 @@ export async function create(
   );
   return result.id;
 }
-import { discover, agentNames } from "./native";
+import { discover, agentNames, type Native, type Profile } from "./native";
 export async function destinations(
   user: Identity,
   room: Snapshot,
   signal: AbortSignal,
-  selected?: string,
+  selected?: { native: Native; profile: Profile },
 ) {
   const session = card(
     await request(
@@ -269,46 +269,55 @@ export async function destinations(
     signal,
   );
   if (room.native) {
+    if (!selected) return [];
+    const { native, profile } = selected;
+    const provider = native.provider;
     const report = await fetchReport(user, room, "", signal);
-    const targets = report.composer?.handoffTargets ?? [];
+    if (
+      !report.composer?.handoffTargets?.includes(provider) ||
+      native.host !== room.native.host ||
+      native.root !== room.native.root
+    )
+      return [];
     const targetId =
       session.projectId ??
       projects.find((p) => p.workspace === session.workspaceId)?.id;
     check(targetId);
-    return (
-      await Promise.all(
-        targets
-          .filter((provider) => provider === selected)
-          .map(async (provider) => {
-            const info = await discover(
-              user,
-              {
-                id: targetId,
-                name: "",
-                workspaceId: session.workspaceId,
-                managed: !!session.projectId,
-              },
-              signal,
-              provider,
-            );
-            if (
-              info.status !== "ready" ||
-              info.host !== room.native?.host ||
-              info.root !== room.native.root
-            )
-              return [];
-            return info.models.map((model) => ({
-              id: provider,
-              name: agentNames[provider],
-              revision: model.serviceRevision ?? 1,
-              model: model.id,
-              effort: model.defaultEffort,
-              edit: null,
-              remedy: null,
-            }));
-          }),
-      )
-    ).flat();
+    const info = await discover(
+      user,
+      {
+        id: targetId,
+        name: "",
+        workspaceId: session.workspaceId,
+        managed: !!session.projectId,
+      },
+      signal,
+      provider,
+    );
+    // A service change can leave the displayed model name unchanged.
+    const model = info.models.find((m) => m.id === profile.model);
+    const effort = native.composer?.handoffEffort ?? profile.effort;
+    if (
+      info.status !== "ready" ||
+      info.host !== native.host ||
+      info.root !== native.root ||
+      !model ||
+      (model.serviceRevision ?? 1) !== (profile.revision || 1) ||
+      info.composer?.handoffEffort !== native.composer?.handoffEffort ||
+      !model.efforts.includes(effort)
+    )
+      return [];
+    return [
+      {
+        id: provider,
+        name: agentNames[provider],
+        revision: model.serviceRevision ?? 1,
+        model: model.id,
+        effort,
+        edit: null,
+        remedy: null,
+      },
+    ];
   }
   const match = projects.filter((p) => p.workspace === session.workspaceId);
   const target = match[0];

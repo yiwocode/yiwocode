@@ -68,6 +68,15 @@ impl Panel {
         panel.draft.target_effort = Some(effort);
         Ok(panel)
     }
+    // A native destination is fixed when the panel opens. Recheck it before preview
+    // so a changed profile cannot form a preview the receiver can no longer accept.
+    fn destination_changed(&self, target: &str, model: &str, effort: &str, revision: u64) -> bool {
+        self.draft.target_profile_id != target
+            || self.draft.target_model.as_deref() != Some(model)
+            || self.draft.target_effort.as_deref() != Some(effort)
+            || self.draft.target_profile_revision != (target == "rpi").then_some(revision)
+    }
+
     pub fn stale(&mut self, state: &Snapshot) {
         if let Some(r) = &self.review
             && (r.data["revision"] != state.revision || state.handoff.is_none())
@@ -490,6 +499,36 @@ impl Panel {
                 Key::Char('v' | 'y')
                     if k.code == Key::Char('v') || self.draft.target_model.is_some() =>
                 {
+                    if self.draft.target_model.is_some() {
+                        // Never reserve a stale native target; the host must match this selection.
+                        match super::setup::transfer_target(
+                            &room,
+                            prompts,
+                            &self.draft.target_profile_id,
+                        )
+                        .await
+                        {
+                            Ok((target, model, effort, revision)) => {
+                                if self.destination_changed(&target, &model, &effort, revision) {
+                                    self.notice = tr(
+                                        "Destination changed or unavailable. Check the target and select the provider again.",
+                                        "目标已变化或不可用。请核对目标后重新选择提供方。",
+                                    )
+                                    .into();
+                                    return Ok(Action::Stay);
+                                }
+                            }
+                            Err(Error::Status(422) | Error::Conflict) => {
+                                self.notice = tr(
+                                    "Destination changed or unavailable. Check the target and select the provider again.",
+                                    "目标已变化或不可用。请核对目标后重新选择提供方。",
+                                )
+                                .into();
+                                return Ok(Action::Stay);
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
                     self.draft.session_id = room.state.session_id.as_str().into();
                     self.draft.expected_revision = room.state.revision;
                     room.reserve(&self.draft).await.and_then(|view| {
@@ -534,6 +573,20 @@ fn confirmation_key(native: bool) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_native_destination_requires_a_fresh_selection() {
+        let mut panel = Panel::default();
+        panel.draft.target_profile_id = "rpi".into();
+        panel.draft.target_model = Some("local/sample".into());
+        panel.draft.target_effort = Some("low".into());
+        panel.draft.target_profile_revision = Some(7);
+        assert!(!panel.destination_changed("rpi", "local/sample", "low", 7));
+        assert!(panel.destination_changed("rpi", "local/sample", "low", 8));
+        assert!(panel.destination_changed("rpi", "local/other", "low", 7));
+        assert!(panel.destination_changed("rpi", "local/sample", "high", 7));
+        assert!(panel.destination_changed("claude", "local/sample", "low", 7));
+    }
 
     #[test]
     fn repeated_preview_keys_cannot_confirm_a_native_transfer() {

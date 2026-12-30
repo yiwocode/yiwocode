@@ -209,7 +209,7 @@ export function Handoff({
           user,
           c.state,
           ctl.signal,
-          selected.id,
+          "native" in to ? to : undefined,
         );
         const target = choices.find(
           (v) =>
@@ -218,16 +218,12 @@ export function Handoff({
             ("native" in to || to.revision === v.revision),
         );
         if (!target) {
-          fail(msg(t, "actions.thisTargetDoesNotSupportAVerified"));
+          fail(msg(t, "actions.reselectDestination"));
           return;
         }
         if (!valid()) return;
         stage = "reserve";
-        const p = await transfer.reserve(
-          context,
-          selected.effort ? { ...target, effort: selected.effort } : target,
-          draft,
-        );
+        const p = await transfer.reserve(context, target, draft);
         show(p);
         c.refresh();
       }
