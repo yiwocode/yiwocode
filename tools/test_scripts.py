@@ -790,7 +790,10 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         # must have rejected the mismatched selection before the write.
         created = self.request(self.address, "sessions", 201,
                                {**self.admin, "Idempotency-Key": "admin-create"}, create)[0]
-        self.assertEqual(admin_sessions(), [created])
+        listed = admin_sessions()
+        self.assertEqual(len(listed), 1)
+        self.assertEqual({key: value for key, value in listed[0].items() if key != "updatedAt"}, created)
+        self.assertIsInstance(listed[0].get("updatedAt"), int)
         self.pipe("watch", body, status=4, identity="wrong-target")
         self.pipe("watch", dict(body, requestId=".."), status=2)
         self.pipe("watch", dict(body, secret="private-prompt"), status=2)

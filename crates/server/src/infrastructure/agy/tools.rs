@@ -154,9 +154,12 @@ impl Tools {
         // describe the resulting operation in the stream-json protocol.
         for (name, kind) in [
             ("view_file", Kind::Read),
+            ("read_file", Kind::Read),
             ("write_to_file", Kind::Write),
+            ("write_file", Kind::Write),
             ("replace_file_content", Kind::Edit),
             ("multi_replace_file_content", Kind::Edit),
+            ("edit_file", Kind::Edit),
             ("run_command", Kind::Command),
             ("call_mcp_tool", Kind::Mcp),
             ("search_web", Kind::Search),
