@@ -1,3 +1,4 @@
+import { returningAgents } from "./enrollment";
 import { report } from "./capabilities";
 import { test, expect, type Page } from "@playwright/test";
 import { preview } from "vite";
@@ -51,6 +52,7 @@ async function run(
   page: Page,
   verify: (writes: string[]) => Promise<void>,
   handoff?: object,
+  agents = ["codex"],
 ) {
   const web = await preview({ preview: { host: "127.0.0.1", port: 0 } });
   const calls: string[] = [];
@@ -143,8 +145,11 @@ async function run(
       }
       return json({ items: [], nextCursor: null });
     });
+    await returningAgents(page, auth, agents);
     await page.goto("http://127.0.0.1:" + addr.port);
-    await expect(page.locator("#main .modelName")).toContainText("Example");
+    if (agents.length)
+      await expect(page.locator("#main .modelName")).toContainText("Example");
+    else await expect(page.getByText("先加入 Agent，再开始会话")).toBeVisible();
     await verify(calls);
   } finally {
     await web.close();
@@ -569,56 +574,64 @@ test("switching between a turn and the workspace updates the reload target", asy
 test("rechecking a failed default selection changes the actual new session target", async ({
   page,
 }) => {
-  await run(page, async () => {
-    let available = false;
-    const model = "claude-sonnet-4-6";
-    await page.route("**/native?provider=claude", (route) =>
-      available
-        ? route.fulfill({
-            json: {
-              ...native,
-              provider: "claude",
-              models: [
-                {
-                  id: model,
-                  inputs: ["text"],
-                  efforts: ["default"],
-                  defaultEffort: "default",
-                },
-              ],
-            },
-          })
-        : route.fulfill({ status: 503 }),
-    );
-    await page.locator("#nav footer .navitem").last().click();
-    await page.locator("#settings nav").getByText("Agent 与模型").click();
-    await page.locator(".projectProfiles summary").click();
-    await page.getByLabel("默认 Agent", { exact: true }).selectOption("claude");
-    const failed = page
-      .locator("#settings .banner")
-      .filter({ hasText: "尚未更改默认 Agent" });
-    await expect(failed).toBeVisible();
-    available = true;
-    await failed.getByText("重新检查").click();
-    await expect(page.getByLabel("默认模型", { exact: true })).toHaveValue(
-      model,
-    );
-    await page.keyboard.press("Escape");
-    await expect(page.locator("#main .modelName")).toContainText(model);
-    const creation = page.waitForRequest(
-      (r) =>
-        r.method() === "POST" &&
-        new URL(r.url()).pathname.endsWith("/sessions"),
-    );
-    const box = page.locator("#main textarea").first();
-    await box.fill("test selection");
-    await box.press("Enter");
-    expect((await creation).postDataJSON()).toMatchObject({
-      profileId: "claude",
-      model,
-      effort: "default",
-    });
-  });
+  await run(
+    page,
+    async () => {
+      let available = false;
+      const model = "claude-sonnet-4-6";
+      await page.route("**/native?provider=claude", (route) =>
+        available
+          ? route.fulfill({
+              json: {
+                ...native,
+                provider: "claude",
+                models: [
+                  {
+                    id: model,
+                    inputs: ["text"],
+                    efforts: ["default"],
+                    defaultEffort: "default",
+                  },
+                ],
+              },
+            })
+          : route.fulfill({ status: 503 }),
+      );
+      await page.locator("#nav footer .navitem").last().click();
+      await page.locator("#settings nav").getByText("Agent 与模型").click();
+      await page.locator(".projectProfiles summary").click();
+      await page
+        .getByLabel("默认 Agent", { exact: true })
+        .selectOption("claude");
+      const failed = page
+        .locator("#settings .banner")
+        .filter({ hasText: "尚未更改默认 Agent" });
+      await expect(failed).toBeVisible();
+      available = true;
+      await failed.getByText("重新检查").click();
+      await expect(page.getByLabel("默认模型", { exact: true })).toHaveValue(
+        model,
+      );
+      await page.keyboard.press("Escape");
+      await expect(page.locator("#main .modelName")).toContainText(model);
+      const creation = page.waitForRequest(
+        (r) =>
+          r.method() === "POST" &&
+          new URL(r.url()).pathname.endsWith("/sessions"),
+      );
+      const box = page.locator("#main textarea").first();
+      await box.fill("test selection");
+      await expect(page.locator("#main .send")).toBeEnabled();
+      await box.press("Enter");
+      expect((await creation).postDataJSON()).toMatchObject({
+        profileId: "claude",
+        model,
+        effort: "default",
+      });
+    },
+    undefined,
+    ["codex", "claude"],
+  );
 });
 
 test("default view and planning choices cannot send unguarded commands or change older rooms", async ({
@@ -929,6 +942,23 @@ test("narrow shortcut help returns typing to the protected launch editor", async
     expect(writes).toEqual([]);
   });
 });
+// Simulate another tab saving its agent list on the same origin.
+async function peerList(page: Page) {
+  const other = await page.context().newPage();
+  await other.route("**/*", (r) =>
+    r.fulfill({ contentType: "text/html", body: "<title>Settings</title>" }),
+  );
+  await other.goto(page.url());
+  return async (agents: string[]) =>
+    other.evaluate((agents) => {
+      const key = Object.keys(localStorage).find((k) =>
+        k.startsWith("yiwo.appearance."),
+      )!;
+      const current = JSON.parse(localStorage.getItem(key)!);
+      localStorage.setItem(key, JSON.stringify({ ...current, agents }));
+    }, agents);
+}
+
 test("turn parameters have an explicit apply and reset independent of the session model", async ({
   page,
 }) => {
@@ -954,6 +984,21 @@ test("turn parameters have an explicit apply and reset independent of the sessio
     await page.getByText("应用到下一条", { exact: true }).click();
     const pill = page.locator(".box .pill.accent");
     await expect(pill).toContainText("Second");
+    const update = await peerList(page);
+    await pill.click();
+    await expect(page.locator("#onceModel")).toBeFocused();
+    await update(["rpi"]);
+    await expect(page.locator("#onceModel")).toHaveCount(0);
+    await expect(pill).toBeDisabled();
+    await expect(page.locator(".send")).toBeDisabled();
+    await draft.press("Control+k");
+    await page.locator("#query").fill("仅本轮参数");
+    await page.locator("#query").press("Enter");
+    await expect(page.locator("#onceModel")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await update(["codex"]);
+    await expect(pill).toBeEnabled();
+    await expect(page.locator("#onceModel")).toHaveCount(0);
     await pill.click();
     await page.getByText("恢复默认", { exact: true }).click();
     await expect(pill).toHaveCount(0);
@@ -1131,6 +1176,16 @@ test("thinking and display", async ({ page }) => {
     );
     await page.locator(".thread .entry").first().click();
     await page.locator(".stream").waitFor();
+    const statusOnly = async () => {
+      await page.locator(".thinkPref").click();
+      await page.locator(".menu .option").last().click();
+    };
+    await statusOnly();
+    await expect(page.locator(".stream .flowStatus")).toBeVisible();
+    await expect(page.locator(".stream")).not.toContainText("thought");
+    await expect(page.locator(".stream .peek")).toHaveCount(0);
+    await page.locator(".thinkPref").click();
+    await page.locator(".menu .option").first().click();
     const meter = page.locator(".runDetails");
     await expect(meter).toContainText("36.2 tok/s");
     await expect(meter).toContainText("45%");
@@ -1157,6 +1212,11 @@ test("thinking and display", async ({ page }) => {
     await expect(page.locator(".stream .follow")).toBeVisible();
     answer = true;
     await expect(page.locator("article.answer .markdown")).toBeVisible();
+    await expect(page.locator(".stream .flowState")).toHaveText("思考内容");
+    await expect(page.locator(".stream .signal")).toHaveCSS(
+      "animation-name",
+      "none",
+    );
     await expect(page.locator("article.answer .agent")).toHaveCount(1);
     await expect(page.locator("article.answer .agent ~ .stream")).toHaveCount(
       1,
@@ -1174,17 +1234,31 @@ test("thinking and display", async ({ page }) => {
     await expect(page.locator(".stream .follow")).toBeVisible();
     await body.press("End");
     await expect(page.locator(".stream .follow")).toHaveCount(0);
+    await statusOnly();
+    await expect(page.locator(".stream .flowState")).toHaveText("思考内容");
+    await expect(peek).toHaveAttribute("aria-expanded", "false");
+    await expect(body).toHaveCount(0);
+    await expect(page.locator(".stream .latestFragment")).toHaveCount(0);
+    await peek.click();
+    await expect(body).toContainText("thought");
+    const height = () =>
+      page
+        .locator(".stream")
+        .evaluate((el) => el.getBoundingClientRect().height);
+    const beforeEnd = await height();
     state = "ended";
-    await expect(page.locator(".stream.settled .peek")).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
     await expect(page.locator(".stream.settled .flowState")).toContainText(
       /· \d+/,
     );
+    await expect(peek).toHaveAttribute("aria-expanded", "true");
+    expect(await height()).toBe(beforeEnd);
+    await expect.poll(bottom).toBeGreaterThan(100);
+    await page.locator(".thinkPref").click();
+    await page.locator(".menu .option").first().click();
+    await expect(peek).toHaveAttribute("aria-expanded", "false");
+    await expect(body).toHaveCount(0);
     await peek.click();
     await expect(body).toContainText("thought");
-    await expect.poll(bottom).toBeGreaterThan(100);
   });
 });
 test("suggestions follow caret and dismiss when focus leaves", async ({
@@ -1212,50 +1286,55 @@ test("suggestions follow caret and dismiss when focus leaves", async ({
 test("host setup rechecks sign-in and remembers the agent without creating a session", async ({
   page,
 }) => {
-  await run(page, async (writes) => {
-    let ok = false;
-    await page.route("**/projects/agents?provider=rpi", (r) =>
-      r.fulfill({
-        json: {
-          provider: "rpi",
-          status: ok ? "ready" : "signedOut",
-          host: "worker",
-          modelCount: ok ? 2 : 0,
-          login: "rpi auth login <provider>",
-        },
-      }),
-    );
-    const open = async () => {
-      await page.locator("#nav footer .navitem").last().click();
-      await page.locator(".sections").getByText("Agent 与模型").click();
-    };
-    await open();
-    await page.locator(".agentHub .primary").click();
-    await page.locator(".modal .option").filter({ hasText: "RPi" }).click();
-    const setup = page.getByRole("dialog").filter({ hasText: "worker" });
-    await expect(setup).toContainText("lin");
-    await expect(setup.locator("code")).toContainText("auth login");
-    await expect(setup.locator(".primary")).toHaveCount(0);
-    await setup.locator("input").fill("example");
-    await expect(setup.locator("code")).toHaveText("rpi auth login example");
-    const recheck = setup.getByRole("button", { name: "重新检查" });
-    await recheck.click();
-    await expect(recheck).toBeEnabled();
-    await expect(recheck).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(setup).toHaveCount(0);
-    await page.locator(".agentHub .primary").click();
-    await page.locator(".modal .option").filter({ hasText: "RPi" }).click();
-    await expect(setup.locator("code")).toContainText("auth login");
-    ok = true;
-    await recheck.click();
-    await setup.getByText("添加并设为默认").click();
-    await expect(page.locator(".agentHub .option")).toContainText("RPi");
-    await page.reload();
-    await open();
-    await expect(page.locator(".agentHub .option")).toContainText("RPi");
-    expect(writes).toEqual([]);
-  });
+  await run(
+    page,
+    async (writes) => {
+      let ok = false;
+      await page.route("**/projects/agents?provider=rpi", (r) =>
+        r.fulfill({
+          json: {
+            provider: "rpi",
+            status: ok ? "ready" : "signedOut",
+            host: "worker",
+            modelCount: ok ? 2 : 0,
+            login: "rpi auth login <provider>",
+          },
+        }),
+      );
+      const open = async () => {
+        await page.locator("#nav footer .navitem").last().click();
+        await page.locator(".sections").getByText("Agent 与模型").click();
+      };
+      await open();
+      await page.locator(".agentHub .primary").click();
+      await page.locator(".modal .option").filter({ hasText: "RPi" }).click();
+      const setup = page.getByRole("dialog").filter({ hasText: "worker" });
+      await expect(setup).toContainText("lin");
+      await expect(setup.locator("code")).toContainText("auth login");
+      await expect(setup.locator(".primary")).toHaveCount(0);
+      await setup.locator("input").fill("example");
+      await expect(setup.locator("code")).toHaveText("rpi auth login example");
+      const recheck = setup.getByRole("button", { name: "重新检查" });
+      await recheck.click();
+      await expect(recheck).toBeEnabled();
+      await expect(recheck).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(setup).toHaveCount(0);
+      await page.locator(".agentHub .primary").click();
+      await page.locator(".modal .option").filter({ hasText: "RPi" }).click();
+      await expect(setup.locator("code")).toContainText("auth login");
+      ok = true;
+      await recheck.click();
+      await setup.getByText("添加并设为默认").click();
+      await expect(page.locator(".agentHub .option")).toContainText("RPi");
+      await page.reload();
+      await open();
+      await expect(page.locator(".agentHub .option")).toContainText("RPi");
+      expect(writes).toEqual([]);
+    },
+    undefined,
+    [],
+  );
 });
 
 test("a launch rejects checkout drift and displays the new branch without losing input", async ({
@@ -2691,3 +2770,212 @@ test("queued turns keep a single connected answer and live context hints", async
     await expect(menu).toContainText("切换明暗主题");
   });
 });
+
+test("only joined agents appear in defaults and searches, and removal preserves the draft target", async ({
+  page,
+}) => {
+  page.setDefaultTimeout(4000);
+  const requested = new Set<string>();
+  page.on("request", (r) => {
+    const url = new URL(r.url());
+    if (url.pathname.endsWith("/native"))
+      requested.add(url.searchParams.get("provider") ?? "codex");
+  });
+  await run(
+    page,
+    async (writes) => {
+      await page.route("**/projects/agents?provider=rpi", (r) =>
+        r.fulfill({
+          json: {
+            provider: "rpi",
+            status: "ready",
+            host: "worker",
+            login: null,
+            modelCount: 1,
+          },
+        }),
+      );
+      await page.route("**/native?provider=rpi", (r) =>
+        r.fulfill({
+          json: {
+            ...native,
+            provider: "rpi",
+            models: [{ ...native.models[0], id: "sample/One" }],
+          },
+        }),
+      );
+      await expect(page.locator(".modelName")).toHaveCount(0);
+      expect([...requested]).toEqual([]);
+      await page.getByText("先加入 Agent，再开始会话").click();
+      const join = async () => {
+        await page.locator(".agentHub .primary").click();
+        await page.locator(".modal .option").filter({ hasText: "RPi" }).click();
+        await page.getByText("添加并设为默认").click();
+        await expect(page.locator(".agentHub .option")).toHaveCount(1);
+      };
+      await join();
+      await page.locator(".projectProfiles summary").click();
+      await expect(
+        page.getByLabel("默认 Agent", { exact: true }).locator("option"),
+      ).toHaveText(["RPi"]);
+      await page.keyboard.press("Escape");
+      const picker = page.locator("#main .modelName");
+      await expect(picker).toContainText("sample/One");
+      await picker.click();
+      await expect(
+        page.locator(".optGrid > div:first-child .option"),
+      ).toHaveText(["RPi"]);
+      await page.locator("#modelSearch").fill("One");
+      await expect(page.locator("#modelList")).toContainText("sample/One");
+      await page.keyboard.press("Escape");
+      const box = page.locator("#main textarea").first();
+      await box.fill("keep original target");
+      await expect(page.locator("#main .send")).toBeEnabled();
+      await page.locator("#nav footer .navitem").last().click();
+      await page.locator("#settings nav").getByText("Agent 与模型").click();
+      await page.locator(".agentHub .option").click();
+      await page.getByText("从我的列表中移除").click();
+      await expect(page.locator(".projectProfiles")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(box).toHaveValue("keep original target");
+      await expect(page.locator("#main .send")).toBeDisabled();
+      await box.press("Enter");
+      await page.getByText("加入 RPi 后继续").click();
+      await join();
+      await page.keyboard.press("Escape");
+      await expect(box).toHaveValue("keep original target");
+      await expect(page.locator("#main .send")).toBeEnabled();
+      expect([...requested]).toEqual(["rpi"]);
+      expect(writes).toEqual([]);
+    },
+    undefined,
+    [],
+  );
+});
+
+for (const stage of ["workspace", "create", "unrelated", "prepare"] as const)
+  test("delayed agent removal " + stage, async ({ page }) => {
+    page.setDefaultTimeout(4500);
+    await run(
+      page,
+      async (writes) => {
+        const update = await peerList(page);
+        const prepare = stage === "prepare";
+        if (prepare) {
+          await page.locator(".thread .entry").first().click();
+          const draft = page.locator("[data-pane] .box textarea");
+          await draft.press("Control+k");
+          await page.locator("#query").fill("仅本轮参数");
+          await page.locator("#query").press("Enter");
+          await page.locator("#onceModel").selectOption("Second");
+          await page.locator("#onceEffort").selectOption("high");
+          await page.getByText("应用到下一条", { exact: true }).click();
+        }
+        const draft = page.locator("#main .box textarea");
+        await draft.fill("explicit send");
+        const send = page.locator("#main .send");
+        await expect(send).toBeEnabled();
+        let release!: () => void, begin!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const started = new Promise<void>((resolve) => {
+          begin = resolve;
+        });
+        let creates = 0;
+        await page.route("**/sessions", async (r) => {
+          if (r.request().method() !== "POST") return r.fallback();
+          creates++;
+          begin();
+          await gate;
+          await r.fulfill({ json: sessions[0], status: 201 });
+        });
+        if (prepare || stage === "workspace") {
+          await page.route(
+            prepare ? "**/native" : "**/workspaces",
+            async (r) => {
+              begin();
+              await gate;
+              await r.fallback();
+            },
+            { times: 1 },
+          );
+        }
+        await send.click();
+        await started;
+        await update(
+          stage === "unrelated" ? ["codex"] : stage === "create" ? [] : ["rpi"],
+        );
+        if (stage === "unrelated") {
+          release();
+          await expect
+            .poll(() => writes.filter((x) => x.endsWith("/commands")).length)
+            .toBe(1);
+        } else {
+          await expect(
+            page.locator(".modelName").filter({ hasText: "Codex" }),
+          ).toHaveCount(0);
+          if (prepare)
+            await expect(page.locator(".box .pill.accent")).toBeDisabled();
+          else await expect(page.getByText("加入 Codex 后继续")).toBeVisible();
+          release();
+          if (!prepare)
+            await expect(page.getByText(/已移除目标 Agent/)).toBeVisible();
+          await expect(draft).toHaveValue("explicit send");
+          await expect(send).toBeDisabled();
+          expect(creates).toBe(stage === "create" ? 1 : 0);
+          if (stage === "create") {
+            await page.route("**/projects/agents?provider=codex", (r) =>
+              r.fulfill({
+                json: {
+                  provider: "codex",
+                  host: "worker",
+                  modelCount: 2,
+                  status: "ready",
+                  login: null,
+                },
+              }),
+            );
+            await page.getByText("加入 Codex 后继续").click();
+            await page.locator(".agentHub .primary").click();
+            await page
+              .locator(".modal .option")
+              .filter({ hasText: "Codex" })
+              .click();
+            await page.getByText("添加并设为默认").click();
+            await page.keyboard.press("Escape");
+          } else await update(["codex"]);
+          await expect(send).toBeEnabled();
+          await expect(draft).toHaveValue("explicit send");
+          const commands = () => writes.filter((x) => x.endsWith("/commands"));
+          expect(commands()).toEqual([]);
+          if (stage === "create") {
+            const path = "sessions/" + sessions[0]!.id;
+            await page.route(
+              "**/" + path + "/snapshot",
+              (r) => r.fulfill({ status: 403 }),
+              { times: 1 },
+            );
+            await send.click();
+            await expect(send).toBeEnabled();
+            expect(creates).toBe(1);
+            expect(commands()).toEqual([]);
+            await expect(draft).toHaveValue("explicit send");
+            await send.click();
+            await expect.poll(commands).toEqual([path + "/commands"]);
+            expect(creates).toBe(1);
+          }
+        }
+        expect(
+          await page.evaluate(() => {
+            const key = Object.keys(localStorage).find((k) =>
+              k.startsWith("yiwo.appearance."),
+            )!;
+            return JSON.parse(localStorage.getItem(key)!).agents;
+          }),
+        ).toEqual(["codex"]);
+      },
+      undefined,
+      ["codex", "rpi"],
+    );
+  });

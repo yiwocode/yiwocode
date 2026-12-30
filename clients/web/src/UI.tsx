@@ -2,6 +2,7 @@ import { msg, type Copy, translator, languages } from "./i18n";
 import {
   createContext,
   useContext,
+  useMemo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -11,6 +12,7 @@ import {
   type KeyboardEventHandler,
 } from "react";
 import { createPortal } from "react-dom";
+import { agentNames, type Provider } from "./native";
 import { Icon, type SymbolName } from "./Symbols";
 import type { usePresentation } from "./presentation";
 
@@ -19,6 +21,25 @@ export const useText = () => useContext(Locale);
 export const Appearance = createContext<ReturnType<
   typeof usePresentation
 > | null>(null);
+export function useAgents() {
+  const {
+    value: { agents, preferred: stored },
+  } = useLook();
+  const listed = useMemo(
+    () =>
+      [...new Set(agents)].filter((p): p is Provider =>
+        Object.hasOwn(agentNames, p),
+      ),
+    [agents],
+  );
+  const selected = listed.find((p) => p === stored?.agent);
+  return {
+    listed,
+    primary: selected ?? listed.at(0),
+    preferred: selected ? stored : undefined,
+  };
+}
+
 export function useLook() {
   const value = useContext(Appearance);
   if (!value) throw new Error("Missing presentation");

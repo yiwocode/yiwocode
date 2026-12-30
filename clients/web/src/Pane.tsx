@@ -21,7 +21,7 @@ import { authorizeNew, useGrants } from "./useGrants";
 import { ReplyChanges } from "./LineReview";
 import { TransferStatus, Handoff, Thinking } from "./Actions";
 import { providers } from "./Symbols";
-import { useLook, tick } from "./UI";
+import { useAgents, useLook, tick } from "./UI";
 import { viewers } from "./history";
 import { treeStatus } from "./git";
 import { directory, workspaceStatus, changes } from "./Worktrees";
@@ -67,7 +67,7 @@ import { useReading } from "./useReading";
 import { useCapabilities, availableModel, reason } from "./Capabilities";
 import {
   agentNames,
-  createNative,
+  openNative,
   validProfile,
   discover,
   type Target,
@@ -282,11 +282,14 @@ function NewSession({
   );
   const here = spaces?.value?.find((w) => w.id === project.workspaceId);
   const [authorized, authorize] = useState<ModelChoice>();
-  const [opened, hold] = useState<Snapshot>();
   const { starts } = useStudio();
   const prior = starts.get(project.workspaceId);
+  const [opened, rememberRoom] = useState(prior?.opened);
+  function hold({ sid, bindingId, epoch, revision, draftReset }: Snapshot) {
+    rememberRoom({ sid, bindingId, epoch, revision, draftReset });
+  }
   const look = useLook(),
-    preferred = look.value.preferred;
+    { preferred, primary, listed } = useAgents();
   const [selectedMode, changePermission] = useState<Permission | undefined>(
     prior?.permission,
   );
@@ -299,13 +302,14 @@ function NewSession({
     [error, fail] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const [files, attach] = useState<Selection[]>(prior?.files ?? []);
-  const provider =
-    selection?.native.provider ??
-    providers.find((p) => p === (preferred?.agent ?? look.value.agents?.[0])) ??
-    providers[0]!;
+  const retained = selection?.native.provider;
+  const removed = retained && !listed.includes(retained);
+  const provider = removed ? primary : (retained ?? primary);
   const discovery = useLoad(
     async (signal) =>
-      here?.execute ? discover(user, project, signal, provider) : null,
+      here?.execute && provider && !removed
+        ? discover(user, project, signal, provider)
+        : null,
     JSON.stringify([
       user.serverId,
       user.username,
@@ -315,6 +319,7 @@ function NewSession({
       project.managed,
       here?.execute,
       provider,
+      removed,
       preferred,
       retry,
       generation,
@@ -323,7 +328,7 @@ function NewSession({
   // A remembered choice identifies the intended target. Only a fresh report
   // can supply the current capabilities for the launch controls.
   const launch = useMemo((): { choice?: ModelChoice; error?: string } => {
-    if (!here?.execute || !discovery) return {};
+    if (!provider || removed || !here?.execute || !discovery) return {};
     const native = discovery.value;
     if (!native)
       return {
@@ -370,7 +375,16 @@ function NewSession({
     )
       return { error: msg(t, "pane.profileChangedSelectAProfileAgain") };
     return { choice: { native, profile } };
-  }, [here?.execute, discovery, selection, preferred, provider, project.id, t]);
+  }, [
+    removed,
+    here?.execute,
+    discovery,
+    selection,
+    preferred,
+    provider,
+    project.id,
+    t,
+  ]);
   const { choice, error: discoveryError } = launch;
   const autoChosen =
     !!choice &&
@@ -383,6 +397,7 @@ function NewSession({
         draft,
         files,
         choice: choice ?? selection,
+        opened,
         permission: selectedMode,
         projectId: project.id,
       });
@@ -392,6 +407,7 @@ function NewSession({
     files,
     choice,
     selection,
+    opened,
     selectedMode,
     starts,
     project.workspaceId,
@@ -409,9 +425,12 @@ function NewSession({
   );
   const checking =
     !spaces ||
-    (!!here?.execute &&
+    (!!provider &&
+      !removed &&
+      !!here?.execute &&
       ((!choice && !discoveryError) || (!!choice?.native.git && !checkout)));
   const canStart =
+    !!choice &&
     !discoveryError &&
     !!here?.execute &&
     (!choice?.native.git || !!checkout?.value) &&
@@ -423,6 +442,17 @@ function NewSession({
   useEffect(() => () => controller.current?.abort(), []);
   async function send(next: boolean) {
     if (!choice || busy || !draft.trim() || !canStart) return;
+    const valid = look.watch(choice.native.provider);
+    function withdrawn(room?: Snapshot) {
+      if (valid()) return false;
+      if (room) {
+        hold(room);
+        void refresh();
+      }
+      wait(false);
+      fail(msg(t, "pane.launchWithdrawn"));
+      return true;
+    }
     const ctl = (controller.current = new AbortController());
     wait(true);
     fail("");
@@ -461,21 +491,22 @@ function NewSession({
           return;
         }
       }
+      if (ctl.signal.aborted || withdrawn()) return;
       step = "create";
-      const room =
-        opened ??
-        (await createNative(
-          user,
-          project,
-          choice.native,
-          choice.profile,
-          ctl.signal,
-          title,
-        ));
-      if (ctl.signal.aborted) return;
+      const room = await openNative(
+        user,
+        project,
+        choice.native,
+        choice.profile,
+        ctl.signal,
+        title,
+        opened,
+      );
+      if (ctl.signal.aborted || withdrawn(room)) return;
       const inputs: Pick[] = [];
       try {
         for (const f of files) {
+          if (ctl.signal.aborted || withdrawn(room)) return;
           if (!("pendingPath" in f)) inputs.push(f);
           else {
             const ref = (
@@ -497,7 +528,7 @@ function NewSession({
         }
         return;
       }
-      if (ctl.signal.aborted) return;
+      if (ctl.signal.aborted || withdrawn(room)) return;
       let restore = false;
       if (autoChosen && permission === "ask") {
         try {
@@ -506,15 +537,12 @@ function NewSession({
           restore = true;
         }
       }
-      if (ctl.signal.aborted) return;
+      if (ctl.signal.aborted || withdrawn(room)) return;
       // Keep the launch draft until the created session takes ownership.
-      look.save({
-        ...look.value,
-        preferred: {
-          agent: choice.native.provider,
-          id: choice.profile.model,
-          effort: choice.profile.effort,
-        },
+      look.remember({
+        agent: choice.native.provider,
+        id: choice.profile.model,
+        effort: choice.profile.effort,
       });
       starts.delete(project.workspaceId);
       created(
@@ -538,7 +566,12 @@ function NewSession({
               ? msg(t, "pane.checkProjectExecutionAccess")
               : step === "workspace"
                 ? msg(t, "pane.workspaceFailed")
-                : msg(t, "pane.couldNotConfirmSessionCreationCheckThe"),
+                : msg(
+                    t,
+                    opened
+                      ? "pane.launchUnavailable"
+                      : "pane.couldNotConfirmSessionCreationCheckThe",
+                  ),
         );
         wait(false);
       }
@@ -604,7 +637,14 @@ function NewSession({
               ))}
             </select>
           ) : null}
-          {checking && (
+          {here?.execute && (!provider || removed) && (
+            <button className="accent" onClick={() => configure("agents")}>
+              {retained
+                ? msg(t, "agents.required", { agent: agentNames[retained] })
+                : msg(t, "agents.first")}
+            </button>
+          )}
+          {provider && checking && (
             <span role="status">
               <i className="spin" />
               {msg(t, "agents.checkTarget", { agent: agentNames[provider] })}
@@ -822,6 +862,8 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
   }
   const target = state.native,
     provider = target?.provider;
+  const { listed } = useAgents();
+  const missingAgent = !!provider && !listed.includes(provider);
   const name = provider ? agentNames[provider] : state.profile;
   const chosen = inputs?.effort ? inputs : saved.data.modelChoice;
   const model = chosen?.modelForTurn ?? target?.model ?? "",
@@ -879,6 +921,11 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     forkBeforeUser(report) ? n.canFork : n.kind === "assistant",
   );
   const start = useRef(initial.send);
+  useLayoutEffect(() => {
+    if (!missingAgent) return;
+    preparingRef.current?.abort();
+    ask(undefined);
+  }, [missingAgent]);
   useEffect(() => {
     if (!secondary && state.through !== room.through && !state.active)
       void d.refresh();
@@ -915,20 +962,21 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
 
   const unavailable = needsStart && !report.has("turn.start");
   const blocked =
+    missingAgent ||
     checkingStart ||
     unavailable ||
     report.missing ||
     report.denied ||
     (!!report.report && report.report.status !== "ready");
   useEffect(() => {
-    if (!start.current || !c.ready) return;
+    if (!start.current || (!c.ready && !missingAgent)) return;
     const unchanged =
       draft === start.current &&
       c.permission === (initial.permission ?? "ask") &&
       !chosen &&
       files.length === (initial.files?.length ?? 0) &&
       files.every((f, i) => f === initial.files?.[i]);
-    if (unchanged && checkingStart) return;
+    if (unchanged && checkingStart && !missingAgent) return;
     start.current = undefined;
     (secondary ? d.pair : d.display)({ room });
     // A failed check consumes the automatic intent. Retry only on a new send.
@@ -942,6 +990,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     c.ready,
     state.revision,
     checkingStart,
+    missingAgent,
     blocked,
   ]);
   const pendingDelivery = saved.data.composition.delivery;
@@ -961,6 +1010,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     state.profileRevision === 1 &&
     report.report?.status === "unsupported";
   function select(choice: ModelChoice) {
+    if (missingAgent || !listed.includes(choice.native.provider)) return;
     if (c.permission !== "ask" && choice.native.provider !== provider)
       return toast(msg(t, "pane.switchToAskWhenNeededBeforeHanding"));
     if (choice.native.provider !== provider) {
@@ -1157,6 +1207,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         )
           d.start(project);
       } catch (e) {
+        if (controller.signal.aborted) return;
         toast(
           e instanceof Failure && e.status === 409
             ? msg(t, "pane.fileOrAccessChangedSelectTheFile")
@@ -1187,13 +1238,16 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
       submitted ||
       parallel.current ||
       state.controls.blocksStart ||
+      missingAgent ||
       !offered(provider, report).has(fork.action)
     )
       return;
+    const valid = look.watch(target.provider);
     const ctl = (parallel.current = new AbortController());
     setCreating(true);
     try {
       const current = await report.recheck(ctl.signal);
+      if (!valid()) return;
       if (current.generation !== fork.generation) throw new Failure(409);
       const sid = await create(
         user,
@@ -1233,7 +1287,8 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     }
   }
   async function alongside(reply: string) {
-    if (!target || !project || !c.ready || parallel.current) return;
+    if (missingAgent || !target || !project || !c.ready || parallel.current)
+      return;
     const ctl = (parallel.current = new AbortController());
     setCreating(true);
     try {
@@ -1498,7 +1553,13 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                       <Tool
                         icon="split"
                         label={msg(t, "pane.continueAlongside")}
-                        disabled={!c.ready || !target || !project || creating}
+                        disabled={
+                          missingAgent ||
+                          !c.ready ||
+                          !target ||
+                          !project ||
+                          creating
+                        }
                         onClick={() => void alongside(whole)}
                       />
                     </>
@@ -1594,13 +1655,17 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         nextBlock < blocks.length &&
         blocks[nextBlock]!.afterSeq < before
       ) {
-        const { thought } = blocks[nextBlock]!;
+        const { thought, afterSeq } = blocks[nextBlock]!;
+        // Compare against this block, not the first answer in the turn.
+        const reply = replies.get(thought.turnId);
+        const answering = !!reply && rows[reply.last]!.seq > afterSeq;
         trace = undefined;
         const timing = saved.data.elapsed;
         parts.push(
           <Thinking
             key={"thinking-" + nextBlock}
             data={thought}
+            answering={answering}
             elapsed={
               timing?.turnId === thought.turnId
                 ? timing.durations
@@ -1765,6 +1830,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     submitted,
     preparing,
     creating,
+    missingAgent,
     secondary,
     project?.workspaceId,
     d.peer,
@@ -2125,32 +2191,44 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                 {msg(t, "pane.checkStart")}
               </div>
             )}
-            {blocked && !checkingStart && (
-              <div role="alert" className="banner small">
-                {legacy
-                  ? msg(t, "pane.rpiServiceUnverifiedOlderSessionsMayLack")
-                  : report.missing
-                    ? msg(t, "pane.cannotVerifyTheWorkspaceCheckProjectRoot")
-                    : !report.report && !report.denied
-                      ? msg(t, "pane.startFailed")
-                      : report.report?.status === "ready"
-                        ? msg(t, "pane.startUnavailable")
-                        : reason(
-                            report.denied ? "denied" : report.report?.status,
-                            t,
-                            name,
-                            undefined,
-                            report.report?.agyRole?.state,
-                          )}
+            {missingAgent ? (
+              <div role="status" className="banner small">
                 <button
-                  onClick={() => {
-                    report.refresh();
-                    composer.current?.focus();
-                  }}
+                  className="accent"
+                  onClick={() => d.configure("agents")}
                 >
-                  {msg(t, "pane.checkAgain")}
+                  {msg(t, "agents.required", { agent: name })}
                 </button>
               </div>
+            ) : (
+              blocked &&
+              !checkingStart && (
+                <div role="alert" className="banner small">
+                  {legacy
+                    ? msg(t, "pane.rpiServiceUnverifiedOlderSessionsMayLack")
+                    : report.missing
+                      ? msg(t, "pane.cannotVerifyTheWorkspaceCheckProjectRoot")
+                      : !report.report && !report.denied
+                        ? msg(t, "pane.startFailed")
+                        : report.report?.status === "ready"
+                          ? msg(t, "pane.startUnavailable")
+                          : reason(
+                              report.denied ? "denied" : report.report?.status,
+                              t,
+                              name,
+                              undefined,
+                              report.report?.agyRole?.state,
+                            )}
+                  <button
+                    onClick={() => {
+                      report.refresh();
+                      composer.current?.focus();
+                    }}
+                  >
+                    {msg(t, "pane.checkAgain")}
+                  </button>
+                </div>
+              )
             )}
           </Composer>
         )}
@@ -2561,6 +2639,7 @@ function Composer({
       text: string;
       revision: number;
     }>();
+  const { listed } = useAgents();
   const look = useLook(),
     device = useRef<HTMLInputElement>(null);
   const [matches, results] = useState<string[]>([]),
@@ -2668,11 +2747,17 @@ function Composer({
   const deviceInput = live?.report
     ? live.has("input.file") || live.has("input.image")
     : support?.device !== false;
+  const [once, only] = useState(false);
   const canTune =
-    live?.has("reasoning") ||
-    live?.has("model.set") ||
-    !!support?.catalogModels ||
-    !live?.report;
+    !!provider &&
+    listed.includes(provider) &&
+    (live?.has("reasoning") ||
+      live?.has("model.set") ||
+      !!support?.catalogModels ||
+      !live?.report);
+  useEffect(() => {
+    if (!canTune) only(false);
+  }, [canTune]);
   useEffect(() => {
     move(0);
     results([]);
@@ -2840,7 +2925,6 @@ function Composer({
         } else insert(prefix + "/" + item + " ");
     }
   }
-  const [once, only] = useState(false);
   async function removeFile(i: number, verify = false) {
     if (preparing) return;
     count((n) => n + 1);
@@ -3245,7 +3329,7 @@ function Composer({
         </div>
       )}
       <div className="box">
-        {once && c?.state.native && project && (
+        {once && canTune && c?.state.native && project && (
           <TurnSettings
             key={c.state.bindingId}
             c={c}
@@ -3256,6 +3340,7 @@ function Composer({
             close={() => only(false)}
             restore={input.current}
             apply={(next) => {
+              if (!provider || !look.joined(provider)) return;
               const items = files.filter(
                 (f): f is Pick => !("pendingPath" in f),
               );
@@ -3271,7 +3356,11 @@ function Composer({
         )}
         {c?.saved.data.composition.inputs?.effort && (
           <div className="cluster">
-            <button className="pill accent" onClick={() => only(true)}>
+            <button
+              className="pill accent"
+              disabled={!canTune}
+              onClick={() => only(true)}
+            >
               <Icon name="clock" />
               {msg(t, "pane.thisTurnOnly2")} · {model} · {level(effort, t)}
             </button>
@@ -3419,7 +3508,12 @@ function Composer({
           {!provider && c && (
             <span className="small">{printable(c.state.profile)}</span>
           )}
-          {project && provider && (
+          {provider && !listed.includes(provider) && (
+            <span className="small">
+              {agentNames[provider]} · {model}
+            </span>
+          )}
+          {project && provider && listed.includes(provider) && (
             <ModelButtons
               trigger={openModels}
               {...{ user, project, model, provider, effort, selectedProfile }}

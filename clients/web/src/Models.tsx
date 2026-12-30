@@ -17,7 +17,7 @@ import {
 } from "./native";
 import type { Identity } from "./api";
 import { reason } from "./Capabilities";
-import { Glyph, Icon, providers, spacer, down } from "./Symbols";
+import { Glyph, Icon, spacer, down } from "./Symbols";
 import {
   Popup,
   Tool,
@@ -25,6 +25,7 @@ import {
   Option,
   tick,
   rule,
+  useAgents,
   useLook,
   useText,
   type Anchor,
@@ -265,7 +266,8 @@ export function Models({
 }: ModelProps & { anchor: Anchor; effortOnly: boolean; close: () => void }) {
   const t = useText();
   const { configure } = useStudio();
-  const [tab, group] = useState(provider),
+  const { listed: providers } = useAgents();
+  const [selectedTab, group] = useState(provider),
     [role, setRole] = useState(
       provider === "agy" ? (selectedProfile?.revision ?? 0) : 0,
     ),
@@ -276,6 +278,7 @@ export function Models({
     [retry, refresh] = useState(0);
   const list = useRef<HTMLDivElement>(null),
     levels = useRef<HTMLDivElement>(null);
+  const tab = providers.includes(selectedTab) ? selectedTab : provider;
   const query = q.trim().toLowerCase();
   const all = !!query;
   useEffect(() => {
@@ -289,7 +292,7 @@ export function Models({
         });
     }
     return () => ctl.abort();
-  }, [user, project, tab, all, retry]);
+  }, [user, project, tab, all, retry, providers]);
   const items = (all ? providers : [tab]).flatMap((name) => {
     const native = catalog[name];
     return native

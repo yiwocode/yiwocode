@@ -1,9 +1,11 @@
+import { returningAgents } from "./enrollment";
 import { report } from "./capabilities";
 import { expect, test } from "@playwright/test";
 import { preview } from "vite";
 
 for (const scenario of [
   "handoff",
+  "removed",
   "refusal",
   "unknown",
   "revoked",
@@ -130,8 +132,21 @@ for (const scenario of [
       const first = page.waitForResponse((r) =>
         r.url().endsWith("/capabilities"),
       );
+      if (scenario === "removed")
+        await returningAgents(page, user, ["claude"], "rpi");
+      else await returningAgents(page, user, ["rpi", "claude"]);
       await page.goto(`http://127.0.0.1:${address.port}/#session/${sid}`);
       await first;
+      if (scenario === "removed") {
+        await expect(page.getByText("Add RPi to continue")).toBeVisible();
+        await expect(page.locator(".modelName")).toHaveCount(0);
+        await draft.fill("preserve unsent text");
+        await draft.press("Enter");
+        await expect(page.locator(".send")).toBeDisabled();
+        await expect(draft).toHaveValue("preserve unsent text");
+        expect(writes).toBe(0);
+        return;
+      }
       if (scenario === "handoff") {
         await page.route("**/native?provider=claude", (route) =>
           route.fulfill({

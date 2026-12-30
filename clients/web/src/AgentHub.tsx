@@ -8,7 +8,7 @@ import { reason } from "./Capabilities";
 import { copyText } from "./Reading";
 import { useStudio } from "./Studio";
 import { useLoad } from "./Inspector";
-import { Popup, toast, useLook } from "./UI";
+import { Popup, toast, useAgents, useLook } from "./UI";
 
 async function inspect(user: Identity, agent: Provider, signal: AbortSignal) {
   const reply = await request(
@@ -65,21 +65,16 @@ export function AgentHub() {
   const [selected, show] = useState<Provider>(),
     [adding, add] = useState(false);
   const [reports, update] = useState<Partial<Record<Provider, Report>>>({});
-  const primary = look.value.preferred?.agent ?? look.value.agents?.[0];
-  const listed = [...new Set([primary, ...(look.value.agents ?? [])])].filter(
-    (v): v is Provider => !!v && Object.hasOwn(agentNames, v),
-  );
+  const { listed, primary } = useAgents();
   const other = providers.filter((p) => !listed.includes(p));
   function save(agent: Provider, remove = false) {
     const next = { ...look.value, agents: listed.filter((p) => p !== agent) };
     if (!remove) next.agents.unshift(agent);
     if (!remove || agent === primary) delete next.preferred;
-    if (!look.save(next)) look.choose(next);
-    if (!remove) {
-      for (const [id, s] of starts)
-        if (!s.draft && !s.files.length && !s.permission) starts.delete(id);
-      toast(msg(t, "agents.saved", { agent: agentNames[agent] }));
-    }
+    if (!look.save(next, true)) look.choose(next);
+    for (const [id, s] of starts)
+      if (!s.draft && !s.files.length && !s.permission) starts.delete(id);
+    if (!remove) toast(msg(t, "agents.saved", { agent: agentNames[agent] }));
     show(undefined);
   }
   return (

@@ -244,6 +244,7 @@ export async function destinations(
   user: Identity,
   room: Snapshot,
   signal: AbortSignal,
+  selected?: string,
 ) {
   const session = card(
     await request(
@@ -276,34 +277,36 @@ export async function destinations(
     check(targetId);
     return (
       await Promise.all(
-        targets.map(async (provider) => {
-          const info = await discover(
-            user,
-            {
-              id: targetId,
-              name: "",
-              workspaceId: session.workspaceId,
-              managed: !!session.projectId,
-            },
-            signal,
-            provider,
-          );
-          if (
-            info.status !== "ready" ||
-            info.host !== room.native?.host ||
-            info.root !== room.native.root
-          )
-            return [];
-          return info.models.map((model) => ({
-            id: provider,
-            name: agentNames[provider],
-            revision: model.serviceRevision ?? 1,
-            model: model.id,
-            effort: model.defaultEffort,
-            edit: null,
-            remedy: null,
-          }));
-        }),
+        targets
+          .filter((provider) => provider === selected)
+          .map(async (provider) => {
+            const info = await discover(
+              user,
+              {
+                id: targetId,
+                name: "",
+                workspaceId: session.workspaceId,
+                managed: !!session.projectId,
+              },
+              signal,
+              provider,
+            );
+            if (
+              info.status !== "ready" ||
+              info.host !== room.native?.host ||
+              info.root !== room.native.root
+            )
+              return [];
+            return info.models.map((model) => ({
+              id: provider,
+              name: agentNames[provider],
+              revision: model.serviceRevision ?? 1,
+              model: model.id,
+              effort: model.defaultEffort,
+              edit: null,
+              remedy: null,
+            }));
+          }),
       )
     ).flat();
   }

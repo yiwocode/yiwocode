@@ -32,7 +32,12 @@ import {
   type Snapshot,
   type Library,
 } from "./sessions";
-import { browse, type Directory, type Target } from "./native";
+import {
+  browse,
+  type Directory,
+  type Target,
+  type LaunchReceipt,
+} from "./native";
 import {
   phase,
   readBranches,
@@ -124,6 +129,7 @@ function useDesk({ user, expire, logout, recovery }: Props) {
           projectId: string;
           draft: string;
           choice: ModelChoice | undefined;
+          opened: LaunchReceipt | undefined;
           files: Selection[];
           permission: Permission | undefined;
         }
