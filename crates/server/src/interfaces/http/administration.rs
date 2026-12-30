@@ -208,6 +208,7 @@ impl<S: SetupStore + ManagementStore> State<'_, S> {
     pub(super) async fn administration(
         &mut self,
         actor: &PasswordSession,
+        listener: std::net::SocketAddr,
         request: &Request<()>,
         route: Route<'_>,
         body: &[u8],
@@ -222,7 +223,7 @@ impl<S: SetupStore + ManagementStore> State<'_, S> {
         let proof = || -> Result<_> {
             Ok(single(request.headers(), "x-recent-auth")?
                 .and_then(|raw| setup::proof(actor, raw).ok())
-                .filter(|proof| self.contexts.issued_proofs(proof, actor)))
+                .filter(|proof| self.contexts.issued_proofs(listener, proof, actor)))
         };
         let operation = match route {
             Route::Audit => {

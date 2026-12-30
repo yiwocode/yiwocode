@@ -116,6 +116,7 @@ impl<S: SetupStore> State<'_, S> {
     pub(super) async fn settings(
         &mut self,
         actor: &PasswordSession,
+        listener: std::net::SocketAddr,
         request: &Request<()>,
         body: &[u8],
     ) -> Result<Reply> {
@@ -133,7 +134,7 @@ impl<S: SetupStore> State<'_, S> {
             let proof = single(request.headers(), "x-recent-auth")?
                 .map(|raw| setup::proof(actor, raw).map_err(|_| Forbidden))
                 .transpose()?
-                .filter(|proof| self.contexts.issued_proofs(proof, actor));
+                .filter(|proof| self.contexts.issued_proofs(listener, proof, actor));
             Some(Save {
                 revision: projects::revision(request)?,
                 key,

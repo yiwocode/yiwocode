@@ -5,6 +5,7 @@ use crate::application::login::{SessionScope, step_up::RecentAuth};
 use crate::{AccessToken, Binding, Client, PasswordSession};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use yiwocode_protocol::error::ErrorCode::*;
 use zeroize::Zeroizing;
@@ -69,7 +70,7 @@ struct Csrf {
 #[derive(Default)]
 pub(super) struct Contexts {
     csrf: HashMap<[u8; 32], Csrf>,
-    proofs: HashMap<[u8; 32], (i64, SessionScope)>,
+    proofs: HashMap<(SocketAddr, [u8; 32]), (i64, SessionScope)>,
     pub(super) pending_factors: HashMap<Vec<u8>, crate::application::login::mfa::Enrollment>,
     setup: HashMap<[u8; 32], PasswordSession>,
 }
@@ -102,17 +103,23 @@ impl Contexts {
         Ok(())
     }
 
-    pub fn remember_proofs(&mut self, proof: RecentAuth) {
+    // Use the bound socket, even when the two advertised authorities are identical.
+    pub fn remember_proofs(&mut self, listener: SocketAddr, proof: RecentAuth) {
         self.proofs.insert(
-            Sha256::digest(proof.secret.as_slice()).into(),
+            (listener, Sha256::digest(proof.secret.as_slice()).into()),
             (proof.expires, proof.scope),
         );
     }
 
-    pub fn issued_proofs(&self, proof: &RecentAuth, actor: &PasswordSession) -> bool {
+    pub fn issued_proofs(
+        &self,
+        listener: SocketAddr,
+        proof: &RecentAuth,
+        actor: &PasswordSession,
+    ) -> bool {
         let key: [u8; 32] = Sha256::digest(proof.secret.as_slice()).into();
         self.proofs
-            .get(&key)
+            .get(&(listener, key))
             .is_some_and(|(expires, scope)| *expires == proof.expires && scope.matches(actor))
     }
 

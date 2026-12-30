@@ -59,6 +59,7 @@ class ServerTests(unittest.TestCase):
             self.fail(proc.communicate(timeout=5)[1])
         ready = json.loads(line)
         self.assertEqual(ready["event"], "ready")
+        self.ready = ready
         host, port = ready["listen"].rsplit(":", 1)
         return proc, (host.strip("[]"), int(port))
 

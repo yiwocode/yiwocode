@@ -13,6 +13,8 @@ daemon|--mode local|Local mode|本机模式
 daemon|--mfa-key-file PATH|Independent factor key|独立二次验证密钥
 daemon|--allow-non-loopback|Requires explicit listen, all TLS files, host and MFA key|必须显式指定监听地址、全部 TLS 文件、主机名和二次验证密钥
 daemon|--tls-host HOST|TLS host|TLS 主机名
+daemon|--tls-extra-listen IP:PORT|Additional direct TLS address, requires --tls-extra-host|额外直连 TLS 地址，须配合 --tls-extra-host
+daemon|--tls-extra-host HOST|Certificate name for the additional TLS listener|额外 TLS 监听地址对应的证书名称
 daemon|--tls-cert-file PATH|Certificate chain|证书链
 daemon|--tls-key-file PATH|Private key file|私钥文件
 daemon|--tls-ca-file PATH|CA file|CA 证书文件

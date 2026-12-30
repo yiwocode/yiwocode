@@ -1,7 +1,7 @@
 //! Validate the operator's server identity before opening a network listener.
 
 use crate::infrastructure::data;
-use crate::interfaces::Tls;
+use crate::interfaces::{Tls, TlsBindings};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use tokio_rustls::rustls::{
@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 pub(super) struct Files {
     pub proxy: Option<(crate::interfaces::Proxy, PathBuf)>,
     pub host: String,
+    pub extra: Option<(std::net::SocketAddr, String)>,
     pub cert: PathBuf,
     pub key: PathBuf,
     pub ca: PathBuf,
@@ -45,7 +46,7 @@ impl std::fmt::Debug for Error {
 }
 
 impl Files {
-    pub fn load(self, root: &Path, projects: Option<&Path>) -> Result<Tls, Error> {
+    pub fn load(self, root: &Path, projects: Option<&Path>) -> Result<TlsBindings, Error> {
         let read = |path: &Path| -> Result<_, Error> {
             const LIMIT: u64 = 64 * 1024;
             let file = data::private_file(path, root, projects)?;
@@ -55,12 +56,6 @@ impl Files {
                 return Err(Error::Invalid);
             }
             Ok(bytes)
-        };
-        let name = ServerName::try_from(self.host.as_str())?;
-        let host = match self.host.parse::<std::net::IpAddr>() {
-            Ok(ip) if ip.is_unspecified() || ip.is_multicast() => return Err(Error::Invalid),
-            Ok(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
-            _ => self.host.to_ascii_lowercase(),
         };
         let chain =
             CertificateDer::pem_slice_iter(&read(&self.cert)?).collect::<Result<Vec<_>, _>>()?;
@@ -82,7 +77,20 @@ impl Files {
             UnixTime::now(),
             provider.signature_verification_algorithms.all,
         )?;
-        client::verify_server_name(&parsed, &name)?;
+        let verify_host = |host: &str| -> Result<String, Error> {
+            let name = ServerName::try_from(host)?;
+            client::verify_server_name(&parsed, &name)?;
+            match host.parse::<std::net::IpAddr>() {
+                Ok(ip) if ip.is_unspecified() || ip.is_multicast() => Err(Error::Invalid),
+                Ok(std::net::IpAddr::V6(ip)) => Ok(format!("[{ip}]")),
+                _ => Ok(host.to_ascii_lowercase()),
+            }
+        };
+        let host = verify_host(&self.host)?;
+        let extra = match self.extra {
+            Some((address, name)) => Some((address, verify_host(&name)?)),
+            None => None,
+        };
         let key = PrivateKeyDer::from_pem_slice(&read(&self.key)?)?;
         let provider = std::sync::Arc::new(provider);
         let builder = ServerConfig::builder_with_provider(provider.clone())
@@ -112,10 +120,24 @@ impl Files {
             // Require fresh proxy authentication on every upstream connection.
             server.send_tls13_tickets = 0;
         }
-        Ok(Tls {
-            proxy,
-            host,
-            acceptor: std::sync::Arc::new(server).into(),
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server));
+        let extra = extra.map(|(address, host)| {
+            (
+                address,
+                Tls {
+                    proxy: None,
+                    host,
+                    acceptor: acceptor.clone(),
+                },
+            )
+        });
+        Ok(TlsBindings {
+            primary: Tls {
+                proxy,
+                host,
+                acceptor,
+            },
+            extra,
         })
     }
 }
