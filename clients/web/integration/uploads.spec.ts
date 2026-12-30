@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { returningAgents } from "../e2e/enrollment";
 import { access } from "./desk";
 
 const button = (p: Page, name: string) =>
@@ -10,7 +11,17 @@ test("recover one lost upload, verify shared visibility after dispatch refusal a
   const origin = process.env.YIWO_UPLOADS!;
   const reader = await browser.newPage();
   try {
+    const signedIn = page.waitForResponse(
+      async (r) =>
+        r.url().endsWith("/auth/browser") &&
+        r.ok() &&
+        (await r.json()).state === "authenticated",
+    );
     await access(page, "member", origin);
+    const { serverId, username } = await (await signedIn).json();
+    await page.locator(".thread .entry").first().waitFor();
+    await returningAgents(page, { serverId, username }, ["codex"]);
+    await page.reload();
     await page.locator(".thread .entry").first().click();
     async function audience(expected: string, close = true) {
       await page.locator(".thread .entry").first().click({ button: "right" });

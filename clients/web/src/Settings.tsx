@@ -8,9 +8,9 @@ import { Failure } from "./api";
 import { available, type Profile, type Native } from "./native";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { useStudio, navButton } from "./Studio";
-import { Tool, useLook, useText, Popup, toast } from "./UI";
+import { Tool, useAgents, useLook, useText, Popup, toast } from "./UI";
 import { ThinkingChoices, level, profileOf } from "./Models";
-import { Icon, more, providers, Glyph, down, spacer } from "./Symbols";
+import { Icon, more, Glyph, down, spacer } from "./Symbols";
 import { agentNames, discover, type Target, type Provider } from "./native";
 import { reason } from "./Capabilities";
 import { useLoad } from "./Inspector";
@@ -459,42 +459,42 @@ function Agents() {
   const { catalog, t, menu } = useStudio();
   const [id, set] = useState(""),
     project = catalog.projects.find((p) => p.id === id) ?? catalog.projects[0];
-  const look = useLook();
+  const { primary, listed } = useAgents();
   return (
     <>
       <AgentHub />
       {project ? (
-        <details
-          className="projectProfiles"
-          open={expanded}
-          onToggle={(e) => expand(e.currentTarget.open)}
-        >
-          <summary>{msg(t, "agents.project")}</summary>
-          {catalog.projects.length > 1 && (
-            <Pref name={msg(t, "pane.project")}>
-              <select
-                value={project.id}
-                aria-label={msg(t, "pane.project")}
-                onChange={(e) => set(e.target.value)}
-              >
-                {catalog.projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </Pref>
-          )}
-          {expanded && (
-            <Defaults
-              key={
-                project.id +
-                (look.value.preferred?.agent ?? look.value.agents?.[0] ?? "")
-              }
-              project={project}
-            />
-          )}
-        </details>
+        primary && (
+          <details
+            className="projectProfiles"
+            open={expanded}
+            onToggle={(e) => expand(e.currentTarget.open)}
+          >
+            <summary>{msg(t, "agents.project")}</summary>
+            {catalog.projects.length > 1 && (
+              <Pref name={msg(t, "pane.project")}>
+                <select
+                  value={project.id}
+                  aria-label={msg(t, "pane.project")}
+                  onChange={(e) => set(e.target.value)}
+                >
+                  {catalog.projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </Pref>
+            )}
+            {expanded && (
+              <Defaults
+                key={JSON.stringify([project.id, primary, listed])}
+                current={primary}
+                project={project}
+              />
+            )}
+          </details>
+        )
       ) : (
         <button className="primary" onClick={() => menu("add")}>
           {msg(t, "settings.addProject")}
@@ -503,13 +503,16 @@ function Agents() {
     </>
   );
 }
-function Defaults({ project }: { project: Target }) {
+function Defaults({
+  project,
+  current,
+}: {
+  project: Target;
+  current: Provider;
+}) {
   const { user, t, starts, start } = useStudio(),
     look = useLook(),
-    pref = look.value.preferred;
-  const current =
-    providers.find((p) => p === (pref?.agent ?? look.value.agents?.[0])) ??
-    providers[0];
+    { listed, preferred } = useAgents();
   const [agent, choose] = useState<Provider>(current),
     [editing, showProfile] = useState<Profile>(),
     [retry, refresh] = useState(0);
@@ -517,6 +520,7 @@ function Defaults({ project }: { project: Target }) {
     (signal) => discover(user, project, signal, agent),
     agent + retry,
   );
+  const pref = preferred?.agent === agent ? preferred : undefined;
   const native = report?.value;
   const model =
     native?.models.find((m) => m.id === pref?.id) ?? native?.models[0];
@@ -563,7 +567,7 @@ function Defaults({ project }: { project: Target }) {
             requestDefault(next);
           }}
         >
-          {providers.map((p) => (
+          {listed.map((p) => (
             <option key={p} value={p}>
               {agentNames[p]}
             </option>
@@ -722,7 +726,12 @@ function ProfileEditor({
     if (locked) return;
     wait(true);
     try {
-      const response = await discover(user, project, ctl.signal, "codex");
+      const response = await discover(
+        user,
+        project,
+        ctl.signal,
+        native.provider,
+      );
       const slot = response.profiles.find((p) => p.slot === initial.slot);
       if (
         (slot?.revision ?? 0) !== initial.revision ||
@@ -734,10 +743,16 @@ function ProfileEditor({
       }
       if (!response.canManage || !available(response, item)) throw Error();
       if (save) {
-        const updated = await discover(user, project, ctl.signal, "codex", {
-          action: "save",
-          profile: item,
-        });
+        const updated = await discover(
+          user,
+          project,
+          ctl.signal,
+          native.provider,
+          {
+            action: "save",
+            profile: item,
+          },
+        );
         if (
           !updated.canManage ||
           updated.host !== native.host ||
@@ -1955,9 +1970,7 @@ function DisplayPreference() {
   const mode = value.thinking,
     open = mode === "fixed" ? !expanded : expanded;
   const status = mode === "status";
-  const agent = providers.find(
-    (k) => k === (value.preferred?.agent ?? value.agents?.[0]),
-  );
+  const { primary: agent, preferred } = useAgents();
   const content = msg(t, "settings.thinkingContentAppearsHereWhenTheAgent");
   const hint =
     mode === "fixed"
@@ -1982,10 +1995,10 @@ function DisplayPreference() {
         <ThinkingChoices />
         <div className="previewWell">
           <div className="row agent">
-            <Glyph provider={agent ?? "codex"} />
+            {agent && <Glyph provider={agent} />}
             <b>{agent ? agentNames[agent] : msg(t, "models.agent")}</b>
             <small>
-              {value.preferred?.id} &nbsp;·&nbsp;{" "}
+              {preferred && preferred.id + " · "}
               {msg(t, "settings.stylePreview")}
             </small>
           </div>

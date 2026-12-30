@@ -329,13 +329,20 @@ export function parseNative(
 
 export type Native = ReturnType<typeof parseNative>;
 
-export async function createNative(
+// Only the identity of a verified creation survives a trip to Settings.
+// Never retain a conversation snapshot in the launch draft.
+export type LaunchReceipt = Pick<
+  Awaited<ReturnType<typeof snapshot>>,
+  "sid" | "bindingId" | "epoch" | "revision" | "draftReset"
+>;
+export async function openNative(
   user: Identity,
   target: Target,
   native: Native,
   profile: Profile,
   signal: AbortSignal,
-  title = "",
+  title: string,
+  prior: LaunchReceipt | undefined,
 ) {
   check(validProfile(native, profile));
   const id = profile.slot
@@ -346,18 +353,25 @@ export async function createNative(
   const { model, effort } = profile;
   const project = Array.from(target.name).slice(0, 100).join("");
   const started = new Date().toISOString().slice(0, 19).replace("T", " ");
-  const sid = await create(
-    user,
-    target.workspaceId,
-    { id, model, revision },
-    { effort, title: title.trim() || project + " · " + started + " UTC" },
-    signal,
-    target.managed ? target.id : undefined,
-  );
+  const sid =
+    prior?.sid ??
+    (await create(
+      user,
+      target.workspaceId,
+      { id, model, revision },
+      { effort, title: title.trim() || project + " · " + started + " UTC" },
+      signal,
+      target.managed ? target.id : undefined,
+    ));
   signal.throwIfAborted();
   const room = await snapshot(user, sid);
   check(
-    !room.shared &&
+    (!prior ||
+      (room.bindingId === prior.bindingId &&
+        room.epoch === prior.epoch &&
+        room.revision === prior.revision &&
+        room.draftReset === prior.draftReset)) &&
+      !room.shared &&
       !room.archived &&
       room.profile === id &&
       room.profileRevision === revision &&

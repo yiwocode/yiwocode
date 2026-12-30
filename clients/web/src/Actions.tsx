@@ -7,7 +7,7 @@ import { pendingItems } from "./notifications";
 import { printable } from "./Reading";
 import { Failure } from "./api";
 import { useRef, useState, useEffect, useLayoutEffect } from "react";
-import { Popup, Section, toast, useLook, useText } from "./UI";
+import { Popup, Section, toast, useAgents, useLook, useText } from "./UI";
 import { useStudio } from "./Studio";
 import { phase } from "./navigation";
 import { Icon, down, more, spacer } from "./Symbols";
@@ -106,9 +106,16 @@ export function Handoff({
     return () => clearTimeout(timer);
   }, [view, sent, busy]);
   const paths = draft.references ? draft.references.split("\n") : [];
-  const invalid =
-    draft.mode === "Full" &&
-    (!draft.selection.length || draft.selection.length > 20)
+  const { listed } = useAgents();
+  const { watch } = useLook();
+  const missing = [
+    c.state.native?.provider,
+    "native" in to ? to.native.provider : undefined,
+  ].find((p) => p && !listed.includes(p));
+  const invalid = missing
+    ? msg(t, "agents.required", { agent: agentNames[missing] })
+    : draft.mode === "Full" &&
+        (!draft.selection.length || draft.selection.length > 20)
       ? msg(t, "actions.selectionLimit")
       : draft.mode === "Summary" && !validReferences(paths)
         ? msg(t, "actions.invalidPaths")
@@ -137,6 +144,11 @@ export function Handoff({
   ]);
   async function action(cancel = false, revise = false) {
     if (!cancel && invalid) return;
+    const checks = [
+      c.state.native?.provider,
+      "native" in to ? to.native.provider : undefined,
+    ].flatMap((p) => (p ? [watch(p)] : []));
+    const valid = () => checks.every((check) => check());
     if (busy) return;
     if (cancel && (!view || sent)) {
       close();
@@ -168,7 +180,9 @@ export function Handoff({
           else close();
           return;
         }
+        if (!valid()) return;
         await transfer.verify({ ...context, room }, view);
+        if (!valid()) return;
         stage = "confirm";
         submit(true);
         const result = await transfer.confirm(
@@ -191,7 +205,12 @@ export function Handoff({
         fail(msg(t, "actions.handoffNotConfirmedCheckTheOriginalSession"));
         c.refresh();
       } else {
-        const choices = await destinations(user, c.state, ctl.signal);
+        const choices = await destinations(
+          user,
+          c.state,
+          ctl.signal,
+          selected.id,
+        );
         const target = choices.find(
           (v) =>
             v.id === selected.id &&
@@ -202,6 +221,7 @@ export function Handoff({
           fail(msg(t, "actions.thisTargetDoesNotSupportAVerified"));
           return;
         }
+        if (!valid()) return;
         stage = "reserve";
         const p = await transfer.reserve(
           context,
@@ -387,9 +407,11 @@ export function Handoff({
 }
 export function Thinking({
   data,
+  answering,
   elapsed,
 }: {
   data: import("./display").Thought;
+  answering: boolean;
   elapsed?: number | undefined;
 }) {
   const {
@@ -401,25 +423,31 @@ export function Thinking({
     [paused, pause] = useState(false),
     [menu, set] = useState<HTMLElement>();
   const log = useRef<HTMLDivElement>(null);
+  // Once the answer starts, allow an explicit peek without previewing live
+  // text. A late native end updates the duration without closing that peek.
+  const quiet = settled || answering;
+  const fold = mode === "status" ? quiet : settled;
   useLayoutEffect(() => {
-    toggle(!settled && mode === "fixed");
+    toggle(!fold && mode === "fixed");
     pause(false);
-  }, [mode, settled]);
-  const text = mode === "status" ? "" : data?.text;
+  }, [mode, fold]);
+  const text = mode === "status" && !quiet ? "" : data.text;
   useLayoutEffect(() => {
     if (!paused && log.current)
       log.current.scrollTop = log.current.scrollHeight;
   }, [text, paused, open]);
-  if (settled && !text) return null;
+  if (quiet && !text) return null;
   const heading = (
     <>
       <i className="signal" />
       <span className="flowState" role="status">
         {settled
           ? msg(t, "actions.thought")
-          : data.status === "receiving"
-            ? msg(t, "actions.receiving")
-            : msg(t, "actions.thinking")}
+          : answering
+            ? msg(t, "actions.thinkingContent")
+            : data.status === "receiving"
+              ? msg(t, "actions.receiving")
+              : msg(t, "actions.thinking")}
         {settled &&
           elapsed !== undefined &&
           " · " + elapsed + msg(t, "actions.s")}
@@ -427,7 +455,7 @@ export function Thinking({
     </>
   );
   return (
-    <div className={settled ? "stream settled" : "stream"}>
+    <div className={quiet ? "stream settled" : "stream"}>
       <div className="row flowHead">
         {text ? (
           <button
@@ -437,7 +465,7 @@ export function Thinking({
           >
             {heading}
             {open ? down : more}
-            {!open && !settled && (
+            {!open && !quiet && (
               <span className="latestFragment">
                 {printable(text.trim().split("\n").at(-1) ?? "")}
               </span>
@@ -463,12 +491,14 @@ export function Thinking({
           <button className="inlineMode" onClick={(e) => set(e.currentTarget)}>
             {mode === "fixed"
               ? msg(t, "actions.full")
-              : msg(t, "actions.compact")}
+              : mode === "status"
+                ? msg(t, "models.statusOnly")
+                : msg(t, "actions.compact")}
             {down}
           </button>
         )}
       </div>
-      {mode !== "status" && data.limited && (
+      {(mode !== "status" || open) && data.limited && (
         <div className="flowNote">
           {msg(t, "actions.onlyPartOfTheThinkingIsVisible")}
         </div>

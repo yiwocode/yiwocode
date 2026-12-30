@@ -1,5 +1,11 @@
 import { preference, type Preference } from "./i18n";
-import { createContext, useEffect, useState } from "react";
+import {
+  createContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 export type Permission = "ask" | "view" | "plan";
 export type ThinkingMode = "compact" | "fixed" | "status";
 export const ChangeThinking = createContext<(mode: ThinkingMode) => void>(
@@ -140,6 +146,33 @@ export function usePresentation(owner: string) {
     };
   }, [owner]);
   const saved = stored?.owner === owner ? stored : undefined;
+  // A removal in another tab also retires the model picker in this tab.
+  const scope = saved?.key;
+  useEffect(() => {
+    if (!scope) return;
+    function update(e: StorageEvent) {
+      if (
+        !scope ||
+        e.storageArea !== localStorage ||
+        (e.key !== null && e.key !== scope)
+      )
+        return;
+      const next = load(scope);
+      setStored({ owner, key: scope, value: next });
+      setChoices((previous) => {
+        const current = previous.get(owner);
+        if (!current) return previous;
+        const copy = { ...current };
+        delete copy.agents;
+        delete copy.preferred;
+        if (next?.agents) copy.agents = next.agents;
+        if (next?.preferred) copy.preferred = next.preferred;
+        return new Map(previous).set(owner, copy);
+      });
+    }
+    window.addEventListener("storage", update);
+    return () => window.removeEventListener("storage", update);
+  }, [owner, scope]);
   const value: Presentation = choices.get(owner) ??
     saved?.value ?? {
       theme: "system",
@@ -147,6 +180,30 @@ export function usePresentation(owner: string) {
       enter: true,
       thinking: "compact" as const,
     };
+  // A pending operation belongs to one continuous enrollment. Removing and
+  // adding the same agent again must not revive an earlier send intent.
+  const memberships = useRef(new Map<string, symbol>());
+  const current = useRef(value);
+  useLayoutEffect(() => {
+    const entries = memberships.current;
+    return () => entries.clear();
+  }, [owner]);
+  useLayoutEffect(() => {
+    current.current = value;
+    const joined = value.agents ?? [];
+    for (const agent of memberships.current.keys())
+      if (!joined.includes(agent)) memberships.current.delete(agent);
+    for (const agent of joined)
+      if (!memberships.current.has(agent))
+        memberships.current.set(agent, Symbol());
+  }, [value]);
+  function joined(agent: string) {
+    return memberships.current.has(agent);
+  }
+  function watch(agent: string) {
+    const ticket = memberships.current.get(agent);
+    return () => !!ticket && memberships.current.get(agent) === ticket;
+  }
   function choose(next: Presentation) {
     setChoices((previous) => {
       const result = new Map(previous);
@@ -159,9 +216,19 @@ export function usePresentation(owner: string) {
       return result;
     });
   }
-  function save(next: Presentation) {
+  function save(next: Presentation, editAgents = false) {
     if (!saved) return false;
     try {
+      // Saving an unrelated preference from an older render must not
+      // restore membership that another tab has withdrawn.
+      if (!editAgents) {
+        const latest = load(saved.key);
+        next = { ...next };
+        if (latest?.agents) next.agents = latest.agents;
+        else delete next.agents;
+        if (next.preferred && !next.agents?.includes(next.preferred.agent))
+          delete next.preferred;
+      }
       localStorage.setItem(saved.key, JSON.stringify(next));
     } catch {
       return false;
@@ -169,8 +236,14 @@ export function usePresentation(owner: string) {
     choose(next);
     return true;
   }
+  function remember(preferred: NonNullable<Presentation["preferred"]>) {
+    if (joined(preferred.agent)) save({ ...current.current, preferred });
+  }
   return {
     value,
+    joined,
+    watch,
+    remember,
     choose,
     save,
     ready: !!saved || unavailable === owner || choices.has(owner),

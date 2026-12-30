@@ -1,7 +1,7 @@
 export const en = {
   "models.compactHint": "Preview the latest line. Click to expand.",
   "models.fixedHint": "Expand live and follow new lines.",
-  "models.statusHint": "Show activity until thinking ends.",
+  "models.statusHint": "Hide live text. Expand after thinking ends.",
   "pane.grantedNow": "Allowed in this session",
   "pane.openApproval": "Review pending request",
   "pane.stillPending": "Changing modes leaves pending requests open.",
@@ -208,7 +208,7 @@ export const en = {
   "actions.thinkingContent": "Thinking content",
   "actions.thinkingDisplay": "Thinking display",
   "actions.compactPreviewsTheLatestLineFullFollows":
-    "Compact previews the latest line. Full follows new text. Status hides the text.",
+    "Compact previews the latest line. Full follows new text. Status only hides live text until thinking ends.",
   "actions.visibleContentDependsOnTheCurrentAgent":
     "Visible content depends on the current agent and model.",
   "actions.appearance": "Appearance",
@@ -1124,7 +1124,8 @@ export const en = {
     "Thinking content appears here when the agent reports it.",
   "settings.followNewLinesScrollUpToPause":
     "Follow new lines, scroll up to pause.",
-  "settings.showStatusUntilThinkingEnds": "Show status until thinking ends.",
+  "settings.showStatusUntilThinkingEnds":
+    "Hide text while thinking. Expand available content after each block ends.",
   "settings.previewTheLatestLineAndClickTo":
     "Preview the latest line and click to expand.",
   "settings.thinkingFollowsTheCurrentAnswerThisDoes":
@@ -1907,8 +1908,14 @@ export const en = {
     "New sessions will use {agent}. Existing chats and drafts keep their targets.",
   "agents.project": "Project models and profiles",
   "agents.release": "Remove from my list",
+  "pane.launchUnavailable":
+    "Cannot verify the created session. Check it in the sidebar. Your draft was kept.",
+  "pane.launchWithdrawn":
+    "The agent was removed. Your draft was kept. Rejoin and send manually.",
+  "agents.first": "Add an agent to start a session",
+  "agents.required": "Add {agent} to continue",
   "agents.notice":
-    "This list is saved for this account and service in this browser. Removing an entry leaves the native login intact.",
+    "Only added agents can be used. This list is saved for this account and service in this browser. Removing an entry leaves the native login intact.",
   "agents.unchecked": "Check before use",
   "agents.shared":
     "The service uses this native login for authorized users on this host. Changing it can affect other users.",

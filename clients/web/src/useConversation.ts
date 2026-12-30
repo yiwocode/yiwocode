@@ -1,7 +1,8 @@
 import type { TurnInputs } from "./turnInputs";
 import { msg } from "./i18n";
 import type { Permission } from "./presentation";
-import { toast, useText } from "./UI";
+import { agentNames } from "./native";
+import { useLook, toast, useText } from "./UI";
 import {
   useEffect,
   useLayoutEffect,
@@ -377,11 +378,27 @@ export function useConversation(
     wake((n) => n + 1);
   }
   const t = useText();
+  const { joined } = useLook();
   async function submit(
     action: Action,
     repeat?: string,
     effective?: TurnInputs,
   ) {
+    const provider = state.native?.provider;
+    if (
+      provider &&
+      !joined(provider) &&
+      ![
+        "turn.interrupt",
+        "queue.cancel",
+        "dispatch.resolve",
+        "approval.respond",
+        "input.respond",
+      ].includes(action.type)
+    ) {
+      toast(msg(t, "agents.required", { agent: agentNames[provider] }));
+      return;
+    }
     // Restrictive presentation modes must never fall back to a normal turn,
     // including delayed uploads, retries and alternate composer actions.
     const guard = saved.data.permission ?? "ask";

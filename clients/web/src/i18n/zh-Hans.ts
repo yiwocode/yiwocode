@@ -2,7 +2,7 @@ import type { en } from "./en";
 export const zhHans = {
   "models.compactHint": "在回复里预览最新一行，点按展开",
   "models.fixedHint": "逐行展开，实时跟随最新内容",
-  "models.statusHint": "在回复里显示思考状态，结束即隐藏",
+  "models.statusHint": "实时只显示状态，结束后可展开查看",
   "pane.grantedNow": "当前会话已允许",
   "pane.openApproval": "查看待处理请求",
   "pane.stillPending": "模式切换不会替你处理已有请求",
@@ -193,7 +193,7 @@ export const zhHans = {
   "actions.thinkingContent": "思考内容",
   "actions.thinkingDisplay": "思考显示",
   "actions.compactPreviewsTheLatestLineFullFollows":
-    "精简预览最新一行，完整跟随新增内容，只显示状态会隐藏正文。",
+    "精简预览最新一行，完整跟随新增内容，只显示状态会在思考结束后提供可展开的正文。",
   "actions.visibleContentDependsOnTheCurrentAgent":
     "可见内容取决于当前 Agent 和模型提供的信号。",
   "actions.appearance": "外观",
@@ -1058,7 +1058,8 @@ export const zhHans = {
   "settings.thinkingContentAppearsHereWhenTheAgent":
     "当 Agent 提供思考正文时，内容会显示在这里。",
   "settings.followNewLinesScrollUpToPause": "多行实时更新，上滑可回看。",
-  "settings.showStatusUntilThinkingEnds": "只在回复中提示状态，结束后消失。",
+  "settings.showStatusUntilThinkingEnds":
+    "思考时隐藏正文。有可见内容时，结束后可展开查看。",
   "settings.previewTheLatestLineAndClickTo": "最新一行随回复滚动，点按可展开。",
   "settings.thinkingFollowsTheCurrentAnswerThisDoes":
     "思考跟随当前回复。切换显示方式不改变模型思考强度。",
@@ -1801,8 +1802,14 @@ export const zhHans = {
   "agents.saved": "新会话将使用 {agent}，已有会话和草稿仍保留原目标。",
   "agents.project": "项目模型和配置",
   "agents.release": "从我的列表中移除",
+  "pane.launchUnavailable":
+    "无法核对已创建的会话。请在侧栏检查原会话，草稿已保留。",
+  "pane.launchWithdrawn":
+    "已移除目标 Agent，消息未发送。草稿已保留，重新加入后可手动发送。",
+  "agents.first": "先加入 Agent，再开始会话",
+  "agents.required": "加入 {agent} 后继续",
   "agents.notice":
-    "列表按当前浏览器、账号和服务保存。移除条目不会退出主机上的原生登录。",
+    "只有已加入的 Agent 可用。列表按当前浏览器、账号和服务保存。移除条目不会退出主机上的原生登录。",
   "agents.unchecked": "使用前检查",
   "agents.shared":
     "获授权的用户共用该主机上的原生登录，更换账号可能影响其他用户。",

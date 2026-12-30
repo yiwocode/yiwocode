@@ -1,3 +1,4 @@
+import { returningAgents } from "./enrollment";
 import { report } from "./capabilities";
 import { expect, test } from "@playwright/test";
 import { preview } from "vite";
@@ -262,6 +263,7 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
       return list([]);
     });
     await page.setViewportSize({ width: 1440, height: 900 });
+    await returningAgents(page, identity, ["codex"]);
     await page.goto(`http://127.0.0.1:${address.port}`);
     const draft = page.getByRole("textbox", { name: "Message", exact: true });
     await expect(page.locator(".modelName")).toContainText(model);
@@ -269,6 +271,7 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
     await draft.press("Shift+Enter");
     await draft.pressSequentially("test");
     expect(created).toHaveLength(0);
+    await expect(page.locator(".send")).toBeEnabled();
     await draft.press("Enter");
     await expect.poll(() => commands.length).toBe(1);
     expect(created).toMatchObject([
