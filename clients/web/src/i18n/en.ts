@@ -167,8 +167,8 @@ export const en = {
     "Preview expired or cancelled. Review again.",
   "actions.handoffNotConfirmedCheckTheOriginalSession":
     "Handoff not confirmed. Check the original session before retrying.",
-  "actions.thisTargetDoesNotSupportAVerified":
-    "This target does not support a verified handoff. You can start a separate session.",
+  "actions.reselectDestination":
+    "The destination changed or is unavailable. Check the agent and select the destination again before previewing.",
   "actions.cannotVerifyTheTransferRefreshTheSession":
     "Cannot verify the transfer. Refresh the session.",
   "actions.switchAgent": "Switch agent",

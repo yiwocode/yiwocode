@@ -2979,3 +2979,142 @@ for (const stage of ["workspace", "create", "unrelated", "prepare"] as const)
       ["codex", "rpi"],
     );
   });
+
+test("recheck the selected handoff destination before creating a preview", async ({
+  page,
+}) => {
+  await run(
+    page,
+    async () => {
+      const s = sessions[0]!;
+      const binding = {
+        ...s,
+        profileId: "claude",
+        provider: "claude",
+        effort: "default",
+        bindingId: "binding" + s.id,
+        root: native.root,
+        host: native.host,
+      };
+      const composer = {
+        ...native.composer,
+        profileSlots: false,
+        catalogModels: false,
+        handoffTargets: ["rpi"],
+      };
+      await page.route("**/sessions/" + s.id, (r) =>
+        r.fulfill({ json: binding }),
+      );
+      await page.route("**/sessions/*/snapshot", (r) =>
+        r.fulfill({
+          json: {
+            serverId: auth.serverId,
+            sessionId: s.id,
+            epoch: "e",
+            throughSeq: 0,
+            revision: 1,
+            binding,
+            activeTurn: null,
+            openItems: [],
+            recentItems: [],
+          },
+        }),
+      );
+      let source = "ready";
+      await page.route("**/sessions/*/capabilities", (r) => {
+        const base = report(binding, s.id, 1);
+        if (source === "ready")
+          return r.fulfill({ json: { ...base, composer } });
+        const off = { state: "unavailable", reason: "unsupported" };
+        const features = Object.fromEntries(
+          Object.keys(base.capabilityCatalog.features).map((name) => [
+            name,
+            { reported: off, integration: off, effective: off },
+          ]),
+        );
+        return r.fulfill({
+          json: {
+            ...base,
+            literal: false,
+            status: source,
+            composer,
+            capabilityCatalog: { ...base.capabilityCatalog, features },
+          },
+        });
+      });
+      let revision = 12;
+      let efforts = ["low", "high"];
+      await page.route("**/native?provider=rpi", (r) =>
+        r.fulfill({
+          json: {
+            ...native,
+            composer: { ...composer, handoffTargets: ["claude"] },
+            provider: "rpi",
+            models: [
+              {
+                id: "sample/One",
+                efforts,
+                defaultEffort: efforts[0],
+                serviceRevision: revision,
+                inputs: ["text"],
+              },
+            ],
+          },
+        }),
+      );
+      const previews: unknown[] = [];
+      await page.route("**/handoffs", (r) => {
+        previews.push(r.request().postDataJSON());
+        return r.fulfill({ status: 409 });
+      });
+      await page.locator(".thread .entry").first().click();
+      const choose = async () => {
+        await page.locator("#main .modelName").click();
+        await page.locator(".optGrid .option").getByText("RPi").click();
+        await page
+          .locator("#modelList .option")
+          .filter({ hasText: "sample/One" })
+          .click();
+      };
+      await choose();
+      const summary = page.getByPlaceholder("交接摘要（可选）");
+      await summary.fill("only after review");
+      const preview = page.getByRole("button", { name: "预览交接" });
+      revision++;
+      await preview.click();
+      const alert = page.getByRole("dialog").getByRole("alert");
+      await expect(alert).toBeVisible();
+      expect(previews).toEqual([]);
+      await expect(summary).toHaveValue("only after review");
+      await page.getByRole("button", { name: "取消", exact: true }).click();
+      await choose();
+      efforts = ["high"];
+      await preview.click();
+      await expect(alert).toBeVisible();
+      expect(previews).toEqual([]);
+      await page.getByRole("button", { name: "取消", exact: true }).click();
+      await choose();
+      await preview.click();
+      await expect
+        .poll(() => previews)
+        .toEqual([
+          {
+            mode: "Summary",
+            targetProfileId: "rpi",
+            targetModel: "sample/One",
+            targetEffort: "high",
+            targetProfileRevision: revision,
+          },
+        ]);
+      // A source report that cannot verify other capabilities must not block
+      // a handoff target the server still exposes to this session.
+      await page.getByRole("button", { name: "取消", exact: true }).click();
+      source = "unavailable";
+      await choose();
+      await preview.click();
+      await expect.poll(() => previews).toHaveLength(2);
+    },
+    undefined,
+    ["codex", "claude", "rpi"],
+  );
+});

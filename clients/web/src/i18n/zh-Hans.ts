@@ -154,8 +154,8 @@ export const zhHans = {
     "预览已到期或已取消，请重新核对。",
   "actions.handoffNotConfirmedCheckTheOriginalSession":
     "未能确认交接，请先核对原会话。",
-  "actions.thisTargetDoesNotSupportAVerified":
-    "暂不支持向此目标进行可核实的交接。可以另开会话。",
+  "actions.reselectDestination":
+    "交接目标已变化或不可用。请核对 Agent，重新选择目标后再预览。",
   "actions.cannotVerifyTheTransferRefreshTheSession":
     "无法核实交接状态，请刷新会话。",
   "actions.switchAgent": "切换 Agent",
