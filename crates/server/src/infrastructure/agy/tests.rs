@@ -767,3 +767,47 @@ fn agy_child_step_is_only_a_parent_observation() {
         );
     }
 }
+
+#[test]
+fn current_native_file_tool_names_discover_the_same_file_operations() {
+    use crate::infrastructure::coding::{Event, ToolStage};
+    let mut a = local();
+    a.coding = Some(Box::default());
+    let mut start = init();
+    start["init"]["tools"] = json!([
+        "read_file",
+        "edit_file",
+        "write_file",
+        "multi_replace_file_content",
+        "run_command"
+    ]);
+    a.feed(1, &lines(&[start])).unwrap();
+    a.prompt("work").unwrap();
+    a.feed(1, &lines(&[step(1, "user_input", "DONE")])).unwrap();
+    let inventory = a.coding.as_ref().unwrap().inventory();
+    for action in ["tools.read", "tools.edit", "tools.write", "tools.shell"] {
+        assert!(inventory.contains(&action), "{action}");
+    }
+    let read = |state| tool(2, state, "read_file", json!({"Path":"/work/file"}));
+    a.feed(1, &lines(&[read("ACTIVE"), read("DONE")])).unwrap();
+    let edit = |state| tool(3, state, "edit_file", json!({"Path":"/work/file"}));
+    a.feed(1, &lines(&[edit("ACTIVE"), edit("DONE")])).unwrap();
+    let write = |state| tool(4, state, "write_file", json!({"Path":"/work/new"}));
+    a.feed(1, &lines(&[write("ACTIVE"), write("DONE")]))
+        .unwrap();
+    assert_eq!(a.confirmed_step(), Some(4));
+    let tools = a.coding.as_ref().unwrap();
+    assert!(tools.active().is_none());
+    let started: Vec<_> = tools
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Tool {
+                stage: ToolStage::Started(label),
+                ..
+            } => Some(*label),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started, ["Read file", "Edit file", "Write file"]);
+}

@@ -82,7 +82,8 @@ class ProjectTests(unittest.TestCase):
         native = base + "/native"
         result = self.request(address, native, 200, admin)[0]
         common = dict(project=True, device=True, catalogModels=False, profileSlots=False, optionalReads=False,
-                      plan=False, bang=True, syntax="tree", forkBeforeUser=False, handoffTargets=[], handoffEffort=None)
+                      sessionApprovals=True, plan=False, bang=True, syntax="tree", forkBeforeUser=False,
+                      handoffTargets=[], handoffEffort=None)
         self.assertEqual(result.pop("composer"), dict(common, catalogModels=True, profileSlots=True, syntax="codex"))
         self.assertEqual(result, dict(host=root["host"], root="repo", git=True,
                                       workspaceId=project["workspaceId"], canManage=True,
