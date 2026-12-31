@@ -187,7 +187,9 @@ function splitThought(data: Thought, raw: unknown, through: number) {
         ...data,
         text,
         status: end === undefined ? data.status : ("ended" as const),
-        limited: end === undefined && data.limited,
+        // An empty activity marker after truncation can disappear on settle.
+        // Keep the warning on the last visible excerpt as well.
+        limited: data.limited && (end === undefined || end === bytes.length),
       },
     };
   });

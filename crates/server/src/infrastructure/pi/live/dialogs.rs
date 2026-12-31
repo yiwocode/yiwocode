@@ -28,6 +28,8 @@ impl Dialogs {
     pub(crate) fn rpi() -> Self {
         Self {
             label: "RPi",
+            // Keep extension replies outside the full RPi tool ordinal range.
+            sequence: u64::from(u16::MAX),
             ..Self::new(1)
         }
     }
@@ -189,6 +191,7 @@ fn rpi_optional_dialog_fields_may_be_explicitly_null() {
         let Event::Question { key, .. } = dialogs.request(request).unwrap() else {
             panic!()
         };
+        assert!(key > u64::from(u16::MAX));
         let response = dialogs.answer(key, reply).unwrap();
         assert_eq!(response["id"], method);
         assert_eq!(response["value"], reply);

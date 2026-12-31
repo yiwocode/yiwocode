@@ -44,7 +44,14 @@ pub(crate) struct Reading {
 
 impl Thinking {
     pub fn opens_block(&self, signal: &Signal) -> bool {
-        if self.limited || self.blocks.len() >= MAX_BLOCKS || self.text.len() == LIMIT {
+        // After truncation keep moving one empty trailing marker. Otherwise
+        // each later start would reactivate an earlier visible block.
+        if self.blocks.len() >= MAX_BLOCKS
+            && self
+                .blocks
+                .last()
+                .is_none_or(|b| b.offset != self.text.len())
+        {
             return false;
         }
         match signal {
@@ -53,10 +60,6 @@ impl Thinking {
                 !part.is_empty()
                     && (self.blocks.is_empty()
                         || (self.separate && self.depth.unwrap_or_default() == 0))
-                    && self
-                        .blocks
-                        .last()
-                        .is_none_or(|b| b.offset < self.text.len())
             }
             _ => false,
         }
@@ -97,14 +100,20 @@ impl Thinking {
                 }
                 self.inferred = self.depth.is_none();
                 if !self.limited {
-                    if self.separate && !self.text.is_empty() && self.text.len() < LIMIT {
+                    // A separator without a complete character would create
+                    // an empty excerpt and hide the truncation warning.
+                    let separate = self.separate && !self.text.is_empty();
+                    let room = (LIMIT - self.text.len()).saturating_sub(usize::from(separate));
+                    let end = part.floor_char_boundary(room.min(part.len()));
+                    if separate && end > 0 {
                         self.text.push('\n');
                     }
-                    self.separate = false;
-                    let end = part.floor_char_boundary((LIMIT - self.text.len()).min(part.len()));
                     self.text.push_str(&part[..end]);
                     self.limited = end < part.len();
                 }
+                // Consume the inferred phase boundary even when no more
+                // text fits. Only a transition can open the next phase.
+                self.separate = false;
             }
         }
         self.revision += 1;
@@ -147,6 +156,77 @@ impl Thinking {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_inferred_phases_move_once_per_transition_after_truncation() {
+        for len in [LIMIT + 1, LIMIT - 1] {
+            let mut t = Thinking::default();
+            let first = "a".repeat(len);
+            for (seq, signal) in [
+                (7, Signal::Delta(first.clone())),
+                (8, Signal::Transition),
+                (12, Signal::Delta("界".into())),
+                (13, Signal::Delta("more".into())),
+                (14, Signal::Transition),
+                (17, Signal::Delta("omitted".into())),
+                (18, Signal::Delta("more".into())),
+            ] {
+                if t.opens_block(&signal) {
+                    t.mark_block(seq);
+                }
+                t.apply(signal);
+                if seq >= 12 {
+                    let v = t.read("turn", true).unwrap();
+                    assert!(v.limited);
+                    assert_eq!(v.active && v.inferred, seq != 14);
+                    assert_eq!(v.text.len(), len.min(LIMIT));
+                    assert!(first.starts_with(&v.text));
+                    assert_eq!(v.blocks.len(), 2);
+                    assert_eq!(
+                        v.blocks[0],
+                        Boundary {
+                            after: 7,
+                            offset: 0
+                        }
+                    );
+                    assert_eq!(v.blocks[1].after, if seq < 17 { 12 } else { 17 });
+                    assert_eq!(v.blocks[1].offset, v.text.len());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_thinking_keeps_activity_after_the_latest_tool() {
+        let mut t = Thinking::default();
+        t.mark_block(7);
+        t.apply(Signal::Start);
+        t.apply(Signal::Delta("a".repeat(LIMIT + 1)));
+        t.apply(Signal::End);
+        for seq in [12, 17] {
+            assert!(t.opens_block(&Signal::Start));
+            t.mark_block(seq);
+            t.apply(Signal::Start);
+            t.apply(Signal::Delta("omitted".into()));
+            let v = t.read("turn", true).unwrap();
+            assert!(v.limited && v.active);
+            assert_eq!(v.text.len(), LIMIT);
+            assert_eq!(
+                v.blocks,
+                [
+                    Boundary {
+                        after: 7,
+                        offset: 0
+                    },
+                    Boundary {
+                        after: seq,
+                        offset: LIMIT
+                    }
+                ]
+            );
+            t.apply(Signal::End);
+        }
+    }
 
     #[test]
     fn boundaries_track_utf8_across_native_and_inferred_phases() {

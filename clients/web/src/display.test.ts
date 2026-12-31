@@ -324,6 +324,18 @@ test("ordered thinking is scoped to the matching aggregate and its event cursor"
     { afterSeq: 16, thought: { status: "receiving", text: "next" } },
   ]);
   expect(parse({ thinking })?.thinking?.text).toBe(thinking.text);
+  const truncated = parseDisplay(
+    { ...frame, thinking: { ...thinking, limited: true } },
+    "s",
+    "b",
+    42,
+    { turnId, revision: 7, parts: [...parts, { offset: 14, afterSeq: 24 }] },
+  );
+  expect(truncated?.phases).toMatchObject([
+    { thought: { limited: false } },
+    { thought: { status: "ended", text: "next", limited: true } },
+    { afterSeq: 24, thought: { status: "receiving", text: "", limited: true } },
+  ]);
   for (const bad of [
     { turnId: "b".repeat(32) },
     { revision: 6 },

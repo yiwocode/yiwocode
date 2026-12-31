@@ -198,6 +198,8 @@ for (const width of [1440, 390])
           await draft.press("Control+Shift+m");
           const dialog = page.getByRole("dialog");
           await expect(dialog.locator("#modelList .option")).toHaveCount(2);
+          await expect(dialog).not.toContainText("思考显示");
+          await expect(dialog.locator(".segments")).toHaveCount(1);
           await dialog.locator(".intensity button").last().click();
           await page.keyboard.press("Escape");
           await expect(draft).toBeFocused();
@@ -1708,6 +1710,7 @@ test("an unresolved or rejected capability check cannot send or probe an unsuppo
     const send = page.locator(".send");
     await expect(send).toBeDisabled();
     await expect(page.getByLabel("会话权限")).toContainText("核实权限");
+    await expect(page.getByText("正在核对本会话的发送能力…")).toBeVisible();
     expect(reads).toBe(0);
     release();
     await expect(page.locator("[data-pane] [role=alert]")).toBeVisible();
@@ -2514,6 +2517,8 @@ test("queued turns keep a single connected answer and live context hints", async
     append("message.delta", { text: "reply" }, "answer");
     append("message.completed", {}, "answer");
     let serial = 0,
+      filtered = false,
+      truncated = false,
       indexed = true,
       trailing = false,
       more = false;
@@ -2593,18 +2598,19 @@ test("queued turns keep a single connected answer and live context hints", async
                 ]
               : []),
           ],
-          thinkingBlocks: indexed
-            ? {
-                turnId,
-                revision: serial + 1,
-                parts: [
-                  { offset: 0, afterSeq: 5 },
-                  { offset: 9, afterSeq: 8 },
-                  { offset: 24, afterSeq: 130 },
-                  ...(trailing ? [{ offset: 30, afterSeq: finish }] : []),
-                ],
-              }
-            : undefined,
+          thinkingBlocks:
+            indexed && !filtered
+              ? {
+                  turnId,
+                  revision: serial + 1,
+                  parts: [
+                    { offset: 0, afterSeq: 5 },
+                    { offset: 9, afterSeq: 8 },
+                    { offset: 24, afterSeq: 130 },
+                    ...(trailing ? [{ offset: 30, afterSeq: finish + 2 }] : []),
+                  ],
+                }
+              : undefined,
           display: {
             kind: "display",
             type: "display.updated",
@@ -2616,12 +2622,17 @@ test("queued turns keep a single connected answer and live context hints", async
             items,
             thinking: {
               turnId,
-              status: trailing && !more ? "active" : "ended",
-              text:
-                "第一段\nqueued thought\nthird" +
-                (trailing ? "\nlast phase" : ""),
+              status: truncated
+                ? "receiving"
+                : trailing && !more
+                  ? "active"
+                  : "ended",
+              text: filtered
+                ? ""
+                : "第一段\nqueued thought\nthird" +
+                  (trailing && !truncated ? "\nlast phase" : ""),
               revision: serial,
-              limited: false,
+              limited: filtered || truncated,
             },
           },
         },
@@ -2712,6 +2723,18 @@ test("queued turns keep a single connected answer and live context hints", async
       await editor.fill("");
     }
     trailing = true;
+    filtered = true;
+    append("tool.started", { name: "Command" }, "later");
+    append("tool.completed", { exitCode: 0 }, "later");
+    await expect(answer.locator(".trace + .stream .flowStatus")).toBeVisible();
+    await expect(peeks).toHaveCount(0);
+    filtered = false;
+    truncated = true;
+    await expect(answer.locator(".trace + .stream .flowStatus")).toContainText(
+      "接收中",
+    );
+    await expect(peeks).toHaveCount(3);
+    truncated = false;
     const live = answer.locator(".stream:not(.settled)");
     await expect(live).toHaveCount(1);
     append("queue.cancelled", { entryId: "q2", revision: 3 });

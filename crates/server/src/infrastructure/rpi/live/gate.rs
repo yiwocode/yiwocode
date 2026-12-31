@@ -28,6 +28,9 @@ impl Drop for Private {
     }
 }
 
+// Independent of the parallel batch size and the total wire byte budget.
+const MAX_TOOL_CALLS: u16 = 1024;
+
 struct Call {
     ordinal: u16,
     name: String,
@@ -482,7 +485,7 @@ impl Gate {
             self.ordinal = self
                 .ordinal
                 .checked_add(1)
-                .filter(|n| *n <= 64)
+                .filter(|n| *n <= MAX_TOOL_CALLS)
                 .ok_or(RpiError::Limit)?;
             let ordinal = self.ordinal;
             if let Some(parent) = frame.get("parentToolCallId") {
@@ -698,4 +701,26 @@ fn rpi_display_is_scoped_cleared_and_never_grants_consent() {
     assert!(gate.passive(&mut bad));
     assert!(gate.reading().unwrap().1.is_empty());
     assert!(gate.idle());
+}
+
+#[test]
+fn long_tool_sequences_keep_distinct_approval_keys() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/tmp")
+        .join(format!("long-{}", std::process::id()));
+    fs::create_dir_all(&path).unwrap();
+    let mut gate = Gate::new(Private(path), "hook".into());
+    gate.ordinal = 64;
+    let start = json!({"type":"tool_execution_start","toolCallId":"next","toolName":"read"});
+    gate.observe(&start).unwrap();
+    assert_eq!(gate.calls["next"].ordinal, 65);
+    assert!(gate.observe(&start).is_err());
+    gate.ordinal = MAX_TOOL_CALLS;
+    assert!(matches!(
+        gate.observe(
+            &json!({"type":"tool_execution_start","toolCallId":"extra","toolName":"read"})
+        ),
+        Err(super::Error::Protocol(RpiError::Limit))
+    ));
+    assert!(gate.observe(&json!({"type":"tool_execution_end","toolCallId":"next","isError":false,"result":{"content":[]}})).is_err());
 }

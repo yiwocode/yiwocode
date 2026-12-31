@@ -950,7 +950,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
   const needsStart = !!state.native && !state.active && !c.readOnly;
   const checkingStart = needsStart && (!connected || report.loading);
   const [slow, setSlow] = useState(false);
-  const waiting = !connected;
+  const waiting = !connected || checkingStart;
   useEffect(() => {
     if (!waiting) {
       setSlow(false);
@@ -1648,8 +1648,17 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     let turn: string | undefined;
     let parts: ReactNode[] = [];
     let trace: ReactNode[] | undefined;
+    // A filtered replacement drops both text and private offsets. Place
+    // status after the latest tool in this turn, without reusing old text.
+    const lastTool =
+      signal && !signal.text && !phases
+        ? rows.findLast(
+            (row) => "tool" in row && row.tool.start.turnId === signal.turnId,
+          )
+        : undefined;
     const blocks =
-      phases ?? (signal ? [{ afterSeq: -1, thought: signal }] : []);
+      phases ??
+      (signal ? [{ afterSeq: lastTool?.seq ?? -1, thought: signal }] : []);
     let nextBlock = 0;
     function insertThinking(before: number) {
       while (
@@ -2188,6 +2197,11 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                 <button onClick={() => c.checkReceipt("draft")}>
                   {msg(t, "inspector.checkReceipt")}
                 </button>
+              </div>
+            )}
+            {checkingStart && connected && slow && !missingAgent && (
+              <div role="status" className="info small">
+                {msg(t, "pane.checkStart")}
               </div>
             )}
             {missingAgent ? (
@@ -3061,13 +3075,16 @@ function Composer({
   ]
     .filter(Boolean)
     .join("\n");
-  const signal = !live?.report
-    ? undefined
-    : live.has("thinking.text")
-      ? "text"
-      : live.has("thinking.status")
-        ? "status"
-        : "none";
+  const thinkingHint = msg(
+    t,
+    !live?.report
+      ? "models.thinkingSignalsDependOnTheLiveSession"
+      : live.has("thinking.text")
+        ? "models.thoughtText"
+        : live.has("thinking.status")
+          ? "models.thoughtStatus"
+          : "models.thoughtNone",
+  );
   const branch = project && d.branch.get(project.workspaceId);
   useLayoutEffect(() => {
     const el = input.current;
@@ -3518,7 +3535,6 @@ function Composer({
               {...{ user, project, model, provider, effort, selectedProfile }}
               select={select}
               existing={!!c}
-              thinkingSignal={signal}
               allowed={(id, level, agent) =>
                 agent !== provider
                   ? (live?.report?.composer?.handoffTargets?.includes(agent) ??
@@ -3618,8 +3634,11 @@ function Composer({
                 : look.value.thinking === "fixed"
                   ? "actions.full"
                   : "models.statusOnly",
-            )
+            ) +
+            "\n" +
+            thinkingHint
           }
+          aria-description={thinkingHint}
           aria-label={msg(t, "actions.thinkingDisplay")}
           onClick={menu("thinking")}
         >
