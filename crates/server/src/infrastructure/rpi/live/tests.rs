@@ -343,3 +343,29 @@ fn window_requires_the_verified_session_and_model_capacity() {
     sample["data"]["contextUsage"]["tokens"] = 501.into();
     assert_eq!(check(&sample), None);
 }
+
+#[tokio::test]
+async fn long_coding_summary_uses_history_budget_only_at_agent_end() {
+    for (phase, kind, allowed) in [
+        (Phase::Streaming, "agent_end", false),
+        (Phase::AgentEnd, "message_update", false),
+        (Phase::AgentEnd, "agent_end", true),
+    ] {
+        let (mut live, _) = peer();
+        live.seal = true;
+        live.rpc.coding = true;
+        live.rpc.phase = phase;
+        live.remaining = MAX_FRAME * 2;
+        let frame = json!({"type":kind,"messages":[{"text":"a".repeat(MAX_FRAME)}]});
+        live.read = BufReader::new(Box::new(std::io::Cursor::new(
+            format!("{frame}\n").into_bytes(),
+        )));
+        let result = live.read_wire().await;
+        if allowed {
+            assert_eq!(result.unwrap(), frame);
+            assert!(live.remaining < MAX_FRAME);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

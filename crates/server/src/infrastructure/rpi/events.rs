@@ -13,16 +13,13 @@ pub(super) struct Cycle {
     nested: std::collections::BTreeMap<String, (String, String, bool)>,
     message: Option<Value>,
     results: Vec<Value>,
-    rounds: u16,
     pub(super) history: Vec<String>,
 }
 
 impl Cycle {
     fn start(&mut self, msg: &Value, text: &str) -> Result<()> {
-        if self.rounds >= 64 {
-            return Err(RpiError::Limit);
-        }
-        self.rounds += 1;
+        // Each nonempty batch must pass the live gate, which accounts for
+        // individual invocations (including nested calls) across the turn.
         let mut visible = String::new();
         for part in msg["content"].as_array().ok_or(RpiError::Protocol)? {
             match part["type"].as_str() {
@@ -409,4 +406,30 @@ fn nested_tool_requires_a_running_codemode_parent_and_its_own_result() {
     assert!(cycle.observe(&end).is_err());
     cycle.observe(&json!({"type":"tool_execution_end","toolCallId":"code/1","parentToolCallId":"code","toolName":"mcp__local__receipt","isError":true,"result":{"content":[]}})).unwrap();
     cycle.observe(&end).unwrap();
+}
+
+#[test]
+fn long_tool_cycles_preserve_every_verified_message() {
+    use serde_json::json;
+    let mut cycle = Cycle::default();
+    for id in 1..=65 {
+        let key = id.to_string();
+        let message = json!({"content":[{"type":"toolCall","id":key,"name":"read"}]});
+        cycle.start(&message, "").unwrap();
+        let result = json!({"role":"toolResult","toolCallId":key,"toolName":"read","isError":false,"content":[]});
+        for frame in [
+            json!({"type":"tool_execution_start","toolCallId":key,"toolName":"read"}),
+            json!({"type":"tool_execution_end","toolCallId":key,"toolName":"read","isError":false,"result":{"content":[]}}),
+            json!({"type":"message_start","message":result}),
+            json!({"type":"message_end","message":result}),
+        ] {
+            assert!(!cycle.observe(&frame).unwrap());
+        }
+        assert!(
+            cycle
+                .observe(&json!({"type":"turn_end","message":message,"toolResults":[result]}))
+                .unwrap()
+        );
+    }
+    assert_eq!(cycle.history.len(), 130);
 }

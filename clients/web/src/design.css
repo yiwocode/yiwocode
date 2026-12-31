@@ -2007,9 +2007,6 @@ button.selectedChoice,
   min-width: 0;
   padding: 6px 2px;
 }
-.optGrid .segments:not(.intensity) button:last-child {
-  flex: 1.6;
-}
 .optGrid .segments button[aria-pressed="true"] {
   background: var(--bg);
   color: var(--ink);

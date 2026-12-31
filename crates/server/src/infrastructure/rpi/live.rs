@@ -388,13 +388,20 @@ impl Live {
     }
 
     async fn read_wire(&mut self) -> Result<Value> {
-        let limit = if self.seal && (self.rpc.phase == Phase::History || self.rpc.ready()) {
-            4 * 1024 * 1024
-        } else if !self.rpc.images.is_empty() {
-            1024 * 1024
-        } else {
+        // agent_end repeats the turn's messages, including tool output.
+        // Apply the history allowance only while expecting that summary.
+        let summary = self.rpc.coding && self.rpc.phase == Phase::AgentEnd;
+        let normal = if self.rpc.images.is_empty() {
             MAX_FRAME
+        } else {
+            1024 * 1024
         };
+        let limit =
+            if self.seal && (summary || self.rpc.phase == Phase::History || self.rpc.ready()) {
+                4 * 1024 * 1024
+            } else {
+                normal
+            };
         let budget = limit - self.partial.len();
         (&mut self.read)
             .take(budget as u64)
@@ -406,7 +413,11 @@ impl Live {
             .ok_or(RpiError::Limit)?;
         let bytes = std::mem::take(&mut self.partial);
         let body = bytes.strip_suffix(b"\n").ok_or(RpiError::Protocol)?;
-        Ok(yiwocode_protocol::checked_json(body).map_err(RpiError::from)?)
+        let frame = yiwocode_protocol::checked_json(body).map_err(RpiError::from)?;
+        if summary && bytes.len() > normal && frame["type"] != "agent_end" {
+            return Err(RpiError::Limit.into());
+        }
+        Ok(frame)
     }
 
     // Assemble and serialize before the durable attempt. The one-shot

@@ -155,7 +155,6 @@ export type ModelProps = {
   effort: string;
   select: (choice: ModelChoice) => void;
   existing?: boolean;
-  thinkingSignal?: "text" | "status" | "none" | undefined;
   allowed?: (id: string, level: string, agent: Provider) => boolean;
   selectedProfile?: Profile | undefined;
   restore?: HTMLElement | null;
@@ -257,7 +256,6 @@ export function Models({
   select,
   existing,
   allowed,
-  thinkingSignal,
   selectedProfile,
   restore,
   anchor,
@@ -359,12 +357,7 @@ export function Models({
           : 0;
     const el = e.target as HTMLElement,
       q = e.currentTarget.querySelector<HTMLInputElement>("#modelSearch");
-    if (
-      el.closest("select, .savedProfile") ||
-      !q ||
-      el.closest(".segments:not(.intensity),.search button")
-    )
-      return;
+    if (!q || el.closest("select, .savedProfile, .search button")) return;
     const tabButton = el.closest(".optGrid>div:first-child button");
     const vertical = k === "ArrowUp" || k === "ArrowDown";
     if (vertical && e.shiftKey && (e.ctrlKey || e.metaKey)) {
@@ -644,20 +637,6 @@ export function Models({
                     {level(l, t)}
                   </button>
                 ))}
-              </div>
-              <Section>{msg(t, "models.thinkingDisplayThisDevice")}</Section>
-              <ThinkingChoices />
-              <div className="modelCaption" id="modelHelp">
-                {active &&
-                  agentNames[active.native.provider] +
-                    " · " +
-                    (active.native.provider === provider && thinkingSignal
-                      ? thinkingSignal === "text"
-                        ? msg(t, "models.thoughtText")
-                        : thinkingSignal === "status"
-                          ? msg(t, "models.thoughtStatus")
-                          : msg(t, "models.thoughtNone")
-                      : msg(t, "models.thinkingSignalsDependOnTheLiveSession"))}
               </div>
             </div>
           </div>
