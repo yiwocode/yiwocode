@@ -1055,6 +1055,176 @@ test("composer echo delay", async ({ page }) => {
     await expect(draft).toHaveValue("sample text echo");
   });
 });
+test("switch paints history once and streamed deltas keep the composer stable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await run(page, async (writes) => {
+    const first = sessions[0]!,
+      second = sessions[1]!;
+    const entries = page.locator(".thread .entry");
+    await entries.first().click();
+    const draft = page.locator("#main textarea").first();
+    await draft.fill("first draft");
+    const turnId = "d".repeat(32);
+    const attribution = { actor: { actorId: "lin", clientKind: "web" } };
+    const frame = { serverId: auth.serverId, sessionId: second.id, epoch: "e" };
+    let through = 2,
+      streaming = false,
+      ahead = false,
+      reads = 0;
+    let resume!: () => void;
+    const backlog = new Promise<void>((resolve) => (resume = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const prefix = "**/sessions/" + second.id;
+    const binding = {
+      ...second,
+      provider: "codex",
+      bindingId: "binding" + second.id,
+      effort: "low",
+    };
+    await page.route(prefix + "/capabilities*", (r) =>
+      r.fulfill({
+        json: {
+          ...report(binding, second.id, 1, "running"),
+          composer: { ...native.composer, optionalReads: true },
+        },
+      }),
+    );
+    await page.route(prefix + "/snapshot*", (r) => {
+      if (streaming && through < 9) through++;
+      if (ahead && through === 9) through += 101;
+      return r.fulfill({
+        json: {
+          ...frame,
+          throughSeq: through,
+          revision: 1,
+          binding: {
+            ...binding,
+            host: native.host,
+            root: native.root,
+          },
+          activeTurn: { turnId, state: "running", attribution },
+          recentItems: [],
+          openItems: [
+            {
+              turnId,
+              itemId: "answer",
+              kind: "message",
+              role: "assistant",
+              text: "x".repeat(through - 1),
+              attribution,
+            },
+          ],
+        },
+      });
+    });
+    await page.route(prefix + "/events?*", async (r) => {
+      reads++;
+      await gate;
+      const params = new URL(r.request().url()).searchParams;
+      const after = Number(params.get("afterSeq"));
+      if (after === 109) await backlog;
+      const end = Math.min(through, after + Number(params.get("limit")));
+      const items = Array.from({ length: end - after }, (_, i) => {
+        const seq = after + i + 1;
+        return {
+          kind: "event",
+          version: 1,
+          sessionId: second.id,
+          turnId,
+          requestId: "dispatch",
+          itemId: "answer",
+          attribution,
+          timestamp: "2026-01-01T00:00:00Z",
+          seq,
+          ...(seq === 1
+            ? { type: "message.started", payload: { role: "assistant" } }
+            : { type: "message.delta", payload: { text: "x" } }),
+        };
+      });
+      return r.fulfill({
+        json: { ...frame, throughSeq: end, highSeq: through, items },
+      });
+    });
+    await expect(page.getByLabel("会话权限")).toContainText("需要时询问");
+    const labels = await page.evaluateHandle(() => {
+      const values = new Set<string>();
+      const observer = new MutationObserver(() => {
+        const mode = document.querySelector("#main [data-act=mode]");
+        if (mode?.textContent) values.add(mode.textContent);
+      });
+      observer.observe(document.querySelector("#main")!, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+      });
+      return () => {
+        observer.disconnect();
+        return [...values];
+      };
+    });
+    await entries.nth(1).click();
+    try {
+      await expect.poll(() => reads).toBeGreaterThan(0);
+      await expect(page.locator("#main[inert] [data-pane]")).toHaveAttribute(
+        "data-pane",
+        first.id,
+      );
+      await expect(draft).toHaveValue("first draft");
+      await page.keyboard.press("Control+Shift+m");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    } finally {
+      release();
+    }
+    const answer = page.locator("article.answer .markdown");
+    await expect(answer).toHaveText("x");
+    await expect(draft).toHaveValue("");
+    const stop = page.locator(".bar .stop");
+    await expect(stop).toBeEnabled();
+    await draft.fill("second draft");
+    const observed = await stop.evaluateHandle((button) => {
+      const changes: string[] = [];
+      const observer = new MutationObserver(() => changes.push("disabled"));
+      observer.observe(button, {
+        attributes: true,
+        attributeFilter: ["disabled"],
+      });
+      return () => {
+        observer.disconnect();
+        return { changes, attached: button.isConnected };
+      };
+    });
+    streaming = true;
+    await expect(answer).toHaveText("xxxxxxxx");
+    expect(await observed.evaluate((read) => read())).toEqual({
+      changes: [],
+      attached: true,
+    });
+    await expect(draft).toBeFocused();
+    expect(await labels.evaluate((read) => read())).toEqual(["需要时询问"]);
+    // An unresolved gap still blocks commands, as does a real disconnect.
+    ahead = true;
+    try {
+      await expect(stop).toBeDisabled();
+      await expect(stop).toHaveCSS("opacity", "0.48");
+      await draft.press("Enter");
+    } finally {
+      resume();
+    }
+    await expect(answer).toHaveText("x".repeat(109));
+    await expect(stop).toBeEnabled();
+    await page.context().setOffline(true);
+    await expect(stop).toBeDisabled();
+    await page.context().setOffline(false);
+    await expect(stop).toBeEnabled();
+    await expect(draft).toHaveValue("second draft");
+    await entries.first().click();
+    await expect(draft).toHaveValue("first draft");
+    expect(writes.filter((path) => path.endsWith("/commands"))).toEqual([]);
+  });
+});
 test("thinking and display", async ({ page }) => {
   page.setDefaultTimeout(3000);
   await page.setViewportSize({ width: 1440, height: 900 });

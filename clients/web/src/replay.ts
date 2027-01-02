@@ -9,6 +9,7 @@ import { parseDisplay, type Display } from "./display";
 import { Failure, record, request, text, type Identity } from "./api";
 import {
   check,
+  draftScope,
   rows,
   sequence,
   parseSnapshot,
@@ -540,13 +541,18 @@ export function applyPage(
   return next;
 }
 
-async function page(user: Identity, state: Timeline, history = false) {
+async function page(
+  user: Identity,
+  state: Timeline,
+  history = false,
+  count = 100,
+) {
   const base =
     "sessions/" +
     state.sid +
     "/events?epoch=" +
     encodeURIComponent(state.epoch);
-  let limit = history ? Math.min(state.through, 64) : 100;
+  let limit = history ? Math.min(state.through, 64) : count;
   for (;;) {
     const after = history ? state.through - limit : state.through;
     const url = base + "&afterSeq=" + after + "&limit=" + limit;
@@ -691,11 +697,42 @@ export async function advance(
       check(next.through > state.through);
     }
     // An empty events response alone cannot prove execution visibility.
-    const { next: visible, display } = await pollSnapshot(user, state.sid);
-    const byId = new Map(next.messages.map((m) => [m.itemId, m]));
+    let { next: visible, display } = await pollSnapshot(user, state.sid);
+    // Publish one coherent frame when a small burst lands between reads.
+    // A newer high-water mark can race the repair itself. Bound retries
+    // so a busy stream still advances and unresolved gaps disable writes.
+    const deadline = performance.now() + 110;
+    for (let remaining = 3; remaining > 0; remaining--) {
+      const gap = visible.through - next.through;
+      if (
+        gap <= 0 ||
+        gap > 100 ||
+        !next.native ||
+        !draftScope(next) ||
+        next.archived ||
+        next.active?.state !== "running" ||
+        visible.active?.turnId !== next.active.turnId ||
+        visible.active.state !== "running" ||
+        visible.archived ||
+        visible.revision !== next.revision ||
+        draftScope(visible) !== draftScope(next)
+      )
+        break;
+      next = await page(user, next, false, gap);
+      check(next.through <= visible.through);
+      if (
+        next.through !== visible.through ||
+        next.high === next.through ||
+        remaining === 1 ||
+        performance.now() >= deadline
+      )
+        break;
+      ({ next: visible, display } = await pollSnapshot(user, state.sid));
+    }
     if (visible.epoch !== next.epoch)
       return { next: initial(visible), display };
     check(visible.through >= next.through);
+    const byId = new Map(next.messages.map((m) => [m.itemId, m]));
     if (
       visible.shared !== next.shared ||
       visible.draftReset !== next.draftReset ||

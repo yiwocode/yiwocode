@@ -311,15 +311,10 @@ export function useCapabilities(
   state: Snapshot,
   connected: boolean,
   refusedCommand?: string,
+  prepared?: Report,
 ) {
   const [attempt, setAttempt] = useState(0);
   const [requested, lookup] = useState<{ scope: string; query: string }>();
-  const [answer, setAnswer] = useState<{
-    scope: string;
-    report?: Report;
-    denied?: boolean;
-    missing?: boolean;
-  }>();
   const scopeFor = (id: number) =>
     JSON.stringify([
       user.serverId,
@@ -338,12 +333,27 @@ export function useCapabilities(
       id,
     ]);
   const scope = scopeFor(attempt);
+  const [answer, setAnswer] = useState<
+    | {
+        scope: string;
+        report?: Report;
+        denied?: boolean;
+        missing?: boolean;
+      }
+    | undefined
+  >(() => (prepared ? { scope, report: prepared } : undefined));
+
   const query =
     requested?.scope === scope && !state.active ? requested.query : "";
   const live = connected && !state.shared && !state.archived;
+  const seeded = useRef(!!prepared);
   const latest = useRef({ user, state });
   latest.current = { user, state };
   useEffect(() => {
+    if (seeded.current) {
+      seeded.current = false;
+      if (live && answer?.scope === scope) return;
+    }
     if (!live) {
       lookup(undefined);
       setAnswer(undefined);

@@ -26,6 +26,7 @@ import { Failure, IdentityChanged, current, type Identity } from "./api";
 import { Drafts } from "./drafts";
 import {
   library,
+  draftScope,
   workspaces,
   snapshot,
   registerProject,
@@ -70,6 +71,8 @@ import {
   type Anchor,
 } from "./UI";
 import { Pane } from "./Pane";
+import { advance, initial } from "./replay";
+import { prepareAccess } from "./useGrants";
 import { Settings } from "./Settings";
 
 import type { Permission } from "./presentation";
@@ -78,6 +81,8 @@ export type Panel =
 type Channel =
   | {
       room: Snapshot;
+      prepared?: Awaited<ReturnType<typeof advance>>;
+      access?: Awaited<ReturnType<typeof prepareAccess>>;
       files?: Pick[];
       send?: string;
       launchTop?: number | undefined;
@@ -408,20 +413,55 @@ function useDesk({ user, expire, logout, recovery }: Props) {
     close();
     setSettings("");
     reveal(false);
+    // Keep the current pane inert until its replacement is ready. Clearing
+    // it first paints an empty workspace between two readable conversations.
+    const switching =
+      !secondary &&
+      !settings &&
+      !!sid &&
+      id !== sid &&
+      main &&
+      "room" in main &&
+      !main.send;
     if (!secondary) {
       pair(undefined);
-      display(undefined);
+      if (!switching) display(undefined);
     }
     inspect(undefined);
     fail(undefined);
     const token = ++serial.current;
     wait(true);
     try {
-      const next = await snapshot(user, id);
+      let next = await snapshot(user, id);
       if (token !== serial.current) return;
       if (secondary) pair({ room: next });
       else {
-        display({ room: next });
+        if (
+          switching &&
+          next.native &&
+          next.through &&
+          draftScope(next) &&
+          !next.archived
+        ) {
+          const prepared = await advance(user, initial(next));
+          if (token !== serial.current) return;
+          const view = prepared.next;
+          if (
+            view.archived !== next.archived ||
+            draftScope(view) !== draftScope(next)
+          ) {
+            next = await snapshot(user, id);
+            if (token !== serial.current) return;
+            display({ room: next });
+          } else {
+            const access =
+              view.high === view.through
+                ? await prepareAccess(user, view)
+                : undefined;
+            if (token !== serial.current) return;
+            display({ room: next, prepared, access });
+          }
+        } else display({ room: next });
         const route = back && reviewRoute(location.hash);
         if (route && route.sid === id && !next.shared)
           inspect(route.mode === "review" ? "diff" : "files");
@@ -591,7 +631,7 @@ function useDesk({ user, expire, logout, recovery }: Props) {
     else if (!settings && (e.ctrlKey || e.metaKey) && e.code === "KeyB")
       toggle();
     else if (!settings && e.altKey && e.code === "KeyO") menu("add");
-    else if (!settings && e.altKey && e.code === "KeyD" && main)
+    else if (!busy && !settings && e.altKey && e.code === "KeyD" && main)
       showPanel("diff");
     else if (e.key === "F6") {
       const other = document.activeElement?.closest("#main")
@@ -1354,7 +1394,7 @@ function Overlays({
       (anchor instanceof HTMLElement
         ? anchor.closest<HTMLElement>("[data-pane]")?.dataset.pane
         : undefined) ?? sid;
-    const pane = d.actions.get(focused);
+    const pane = d.busy ? undefined : d.actions.get(focused);
     const action = (icon: SymbolName, label: string, run: () => void) => ({
       icon,
       label,

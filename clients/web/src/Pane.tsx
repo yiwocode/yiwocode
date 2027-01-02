@@ -766,7 +766,13 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     replace,
     (e) => d.denied(e, room.sid, secondary),
     initial.permission,
+    initial.prepared,
   );
+  // A prepared view is for this mount only. A remount must reauthorize it.
+  useLayoutEffect(() => {
+    if (initial.prepared)
+      d.display((old) => (old === initial ? { room } : old));
+  }, [initial, room, d.display]);
   const { state, edit, composer, notice, saved, draft, connected, submitted } =
     conversation;
   const { log, unread, latest } = useReading(state, saved, composer);
@@ -775,6 +781,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
     state,
     connected,
     notice?.refused && notice.code === "NOT_FOUND" ? notice.command : undefined,
+    initial.access?.report,
   );
   const c = {
     ...conversation,
@@ -799,6 +806,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
         : report.report?.composer?.sessionApprovals ||
           report.report?.composer?.optionalReads
       : false,
+    initial.access,
   );
   const entry = d.entries.find((e) => e.session.id === room.sid),
     project: Target | undefined =
@@ -825,11 +833,11 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
       state.archived,
       state.controls.approval,
       state.active?.turnId,
-      connected,
+      c.receiving,
     ]),
   );
   useEffect(() => {
-    if (!project || state.shared || state.archived) return;
+    if (!project || state.shared || state.archived || !checkout) return;
     const workspace = project.workspaceId;
     const branch = checkout?.value?.branch;
     d.named((old) => {
@@ -2999,13 +3007,30 @@ function Composer({
         : grants?.checking
           ? msg(t, "pane.checkPermissions")
           : undefined;
+  // While rechecking the same binding, keep a previously verified default
+  // caption for a brief read. The menu and mutation gate always use live data.
+  const updating = grants?.checking && grants.refreshingDefault;
+  const catchingUp =
+    c?.receiving &&
+    ((c.state.active?.state === "running" && !c.connected) ||
+      (!c.synced && !!(c.state.controls.approval || c.state.controls.input)));
+  const settling = !!(updating || catchingUp);
+  const [delayed, delay] = useState(false);
+  useEffect(() => {
+    if (!settling) {
+      delay(false);
+      return;
+    }
+    const timer = setTimeout(() => delay(true), 160);
+    return () => clearTimeout(timer);
+  }, [settling]);
   const askSelected = !restricted && !granted && !grantStatus;
   const mode =
     permission === "view"
       ? msg(t, "inspector.readOnly")
       : permission === "plan"
         ? msg(t, "pane.plan")
-        : grantStatus
+        : grantStatus && (!updating || delayed)
           ? grantStatus
           : automatic
             ? msg(t, "pane.fullAccess")
@@ -3243,6 +3268,21 @@ function Composer({
     !draft.trim() ||
     permission === "view" ||
     (permission === "plan" && (!planning || !!active || !!files.length));
+  // Keep an existing queue slot through brief cursor gaps. The actual
+  // buttons are disabled immediately, including for keyboard activation.
+  const [lastReady, rememberReady] = useState<{
+    turn: string;
+    queue: boolean;
+  }>();
+  const hold = catchingUp && !delayed && lastReady?.turn === active?.turnId;
+  useLayoutEffect(() => {
+    if (!hold)
+      rememberReady(
+        active && c?.ready
+          ? { turn: active.turnId, queue: !sendDisabled }
+          : undefined,
+      );
+  }, [active?.turnId, c?.ready, sendDisabled, hold]);
   return (
     <section className="compose paper">
       {missingBytes && (
@@ -3560,7 +3600,7 @@ function Composer({
             }
           }}
         />
-        <div className="row bar">
+        <div className="row bar" data-syncing={hold || undefined}>
           <Tool
             icon="plus"
             label={msg(t, "pane.attachOrReference")}
@@ -3632,7 +3672,9 @@ function Composer({
               />
             </>
           )}
-          {(!active || !sendDisabled) && (
+          {(!active ||
+            !sendDisabled ||
+            (hold && lastReady?.queue && draft.trim())) && (
             <button
               className="send"
               aria-label={label}
@@ -3657,6 +3699,7 @@ function Composer({
         </button>
         <button
           data-act="mode"
+          aria-busy={grants?.checking}
           data-hint={msg(t, "pane.sessionPermissions") + " · " + mode}
           aria-expanded={open?.name === "mode"}
           className={granted ? "elevated" : ""}

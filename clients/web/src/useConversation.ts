@@ -43,9 +43,10 @@ export function useConversation(
   replace: (next: Snapshot) => void,
   denied: (err: unknown) => void,
   initialPermission?: Permission,
+  prepared?: Awaited<ReturnType<typeof advance>>,
 ) {
   const [working, pause] = useState(false);
-  const [state, set] = useState(() => initial(room));
+  const [state, set] = useState(() => prepared?.next ?? initial(room));
   const latest = useRef(state);
   const thinking = useRef<{
     turnId: string;
@@ -102,7 +103,8 @@ export function useConversation(
   }
   const [connection, online] = useState<
     false | { display: Display | undefined }
-  >(false);
+  >(() => (prepared ? { display: prepared.display } : false));
+  const receiving = !!connection;
   const connected = !!connection && state.high === state.through;
   const [retry, wake] = useState(0);
 
@@ -153,7 +155,7 @@ export function useConversation(
     let timer: number;
     // HTTP snapshots may repeat a serial as permissions narrow. A lower
     // serial cannot restore an item cleared during this polling generation.
-    let serial = 0;
+    let serial = prepared?.display?.serial ?? 0;
     async function poll() {
       if (!navigator.onLine) {
         online(false);
@@ -515,9 +517,13 @@ export function useConversation(
       if (nativeDraft) drafts.settle(state, command, { revision, turnId });
       if (!mounted.current) return;
       accepted(revision);
-      // Keep the current reader mounted through queue-only edits. The
-      // next poll still gates further commands on this receipt revision.
-      refresh = !action.type.startsWith("queue.");
+      // A private decision advances the revision without disconnecting the
+      // reader. Keep its usage visible and poll immediately. The receipt
+      // revision still blocks commands until the decision is reflected.
+      const decision =
+        response && state.native && !state.shared && !state.archived;
+      refresh = !decision && !action.type.startsWith("queue.");
+      if (decision) wake((n) => n + 1);
       if (
         !nativeDraft &&
         repeat === undefined &&
@@ -630,7 +636,7 @@ export function useConversation(
   // Count only visible assistant text while the provider has no token
   // sample. History totals, tool output and thinking are separate.
   const waitingTurn =
-    connected &&
+    receiving &&
     !state.shared &&
     !state.archived &&
     (state.active?.state === "running" || state.active?.state === "accepted") &&
@@ -671,6 +677,7 @@ export function useConversation(
     dismiss: () => notify(null),
     pending,
     connected,
+    receiving,
     display,
     refresh,
     checkReceipt,

@@ -1,5 +1,6 @@
-import { useState, useEffect } from "react";
-import { Failure, request, type Identity } from "./api";
+import { useState, useEffect, useRef } from "react";
+import { fetchReport } from "./Capabilities";
+import { Failure, IdentityChanged, request, type Identity } from "./api";
 import type { Snapshot } from "./sessions";
 
 type Policy = {
@@ -121,12 +122,12 @@ async function update(
   return next;
 }
 
-export async function authorizeNew(
+async function readPolicy(
   user: Identity,
   state: Snapshot,
   signal: AbortSignal,
 ) {
-  const current = parse(
+  return parse(
     await request(
       "sessions/" + state.sid + "/read-grants",
       user,
@@ -137,6 +138,36 @@ export async function authorizeNew(
     ),
     state,
   );
+}
+
+// Prepare only explicitly offered grants. A slow discovery must not keep
+// the previous conversation on screen for the full request timeout.
+export async function prepareAccess(user: Identity, state: Snapshot) {
+  const signal = AbortSignal.timeout(450);
+  let report;
+  try {
+    report = await fetchReport(user, state, "", signal);
+    if (!(report.composer?.sessionApprovals || report.composer?.optionalReads))
+      return { report };
+    const policy = await readPolicy(user, state, signal);
+    return { report, policy };
+  } catch (error) {
+    if (
+      error instanceof IdentityChanged ||
+      (error instanceof Failure && error.status === 401)
+    )
+      throw error;
+    if (report) return { report, failed: !signal.aborted };
+    return undefined;
+  }
+}
+
+export async function authorizeNew(
+  user: Identity,
+  state: Snapshot,
+  signal: AbortSignal,
+) {
+  const current = await readPolicy(user, state, signal);
   if (
     signal.aborted ||
     !current.actions ||
@@ -154,12 +185,10 @@ export function useGrants(
   state: Snapshot,
   ready: boolean,
   supported?: boolean | "waiting",
+  prepared?: Awaited<ReturnType<typeof prepareAccess>>,
 ) {
-  const [loaded, set] = useState<Policy>();
-  const [issue, recordIssue] = useState<{
-    scope: string;
-    kind: "unsupported" | "unverified" | "failed" | "uncertain";
-  }>();
+  const [loaded, set] = useState<Policy | undefined>(prepared?.policy);
+  const seeded = useRef(prepared?.policy);
   const [busy, wait] = useState(false);
   const [retry, reload] = useState(0);
   const { sid, bindingId, revision, controls } = state;
@@ -175,23 +204,20 @@ export function useGrants(
     !!current?.file ||
     !!current?.action ||
     !!current?.automatic;
+  const [issue, recordIssue] = useState<
+    | {
+        scope: string;
+        kind: "unsupported" | "unverified" | "failed" | "uncertain";
+      }
+    | undefined
+  >(() => (prepared?.failed ? { scope, kind: "failed" } : undefined));
   const problem = issue?.scope === scope ? issue.kind : undefined;
   useEffect(() => {
     if (!enabled || busy || problem) return;
     const abort = new AbortController();
     async function read() {
       try {
-        const data = parse(
-          await request(
-            url,
-            user,
-            undefined,
-            undefined,
-            undefined,
-            abort.signal,
-          ),
-          state,
-        );
+        const data = await readPolicy(user, state, abort.signal);
         if (!abort.signal.aborted) {
           set((old) =>
             JSON.stringify(old) === JSON.stringify(data) ? old : data,
@@ -215,7 +241,8 @@ export function useGrants(
         }
       }
     }
-    void read();
+    if (seeded.current?.revision !== revision) void read();
+    seeded.current = undefined;
     const refresh = () => reload((x) => x + 1);
     window.addEventListener("focus", refresh);
     const timer = window.setInterval(() => {
@@ -249,6 +276,12 @@ export function useGrants(
     uncertain: problem === "uncertain",
     failed: problem === "failed",
     unverified: problem === "unverified",
+    refreshingDefault:
+      !!current &&
+      !current.automatic &&
+      !current.action &&
+      !current.workspace &&
+      !current.file,
     checking:
       !problem &&
       ((supported === "waiting" && !current) ||

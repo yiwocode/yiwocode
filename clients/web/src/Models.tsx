@@ -184,6 +184,7 @@ export function ModelButtons(props: ModelProps) {
         const pane = chooser.current?.closest(".pane");
         if (
           pane &&
+          !pane.closest("[inert]") &&
           (pane.contains(document.activeElement) ||
             (!document.activeElement?.closest(".pane") &&
               pane.closest("#main")))
