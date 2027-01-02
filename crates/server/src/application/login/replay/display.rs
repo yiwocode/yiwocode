@@ -79,7 +79,7 @@ impl MockTotals {
 
 pub(crate) enum Reading {
     Extensions(Vec<Item>),
-    Window(Option<u64>),
+    Window(Option<u64>, Vec<Item>),
     Step(Option<Item>),
     Context(ContextUpdate<'static>, Vec<Item>),
 }
@@ -140,7 +140,15 @@ impl Frame {
             } else if let Reading::Step(Some(step)) = reading {
                 self.items.push(step);
                 self.items = project(self.items.iter())?;
-            } else if let Reading::Window(Some(tokens)) = reading {
+            } else if let Reading::Window(tokens, usage) = reading {
+                if !self.kinds.contains(&Kind::Metric) {
+                    return Some(());
+                }
+                self.items.extend(usage);
+                let Some(tokens) = tokens else {
+                    self.items = project(self.items.iter())?;
+                    return Some(());
+                };
                 let mut view = ContextView::default();
                 view.apply(
                     1,
@@ -227,6 +235,7 @@ impl Recovery {
         if !archived
             && !shared
             && allowed(Kind::Metric)
+            && !(active.is_some() && matches!(binding.provider, "codex" | "rpi" | "pi"))
             && let Some(totals) = totals
         {
             items.extend(totals.metrics()?);

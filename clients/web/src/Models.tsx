@@ -408,16 +408,30 @@ export function Models({
     } else return;
     e.preventDefault();
   }
-  const unavailable = (
+  const loading = all
+    ? providers.some((name) => catalog[name] === undefined)
+    : native === undefined;
+  const unavailable = loading ? (
+    <div className="modelCaption row" role="status">
+      <i className="spin" />
+      {msg(t, "agents.checking")}
+    </div>
+  ) : (
     <div className="modelCaption">
-      {native === undefined ? (
-        <i className="spin" />
-      ) : native?.status === "ready" ? (
-        msg(t, "models.noMatchingModels")
-      ) : (
-        reason(native?.status ?? "unavailable", t, agentNames[tab])
-      )}
-      <button className="small" onClick={() => refresh((n) => n + 1)}>
+      {native?.status === "ready"
+        ? msg(t, "models.noMatchingModels")
+        : reason(native?.status ?? "unavailable", t, agentNames[tab])}
+      <button
+        className="small"
+        onClick={(event) => {
+          // Keep Escape working when the loading state removes this button.
+          event.currentTarget
+            .closest<HTMLElement>('[role="dialog"]')
+            ?.focus({ preventScroll: true });
+          store({});
+          refresh((n) => n + 1);
+        }}
+      >
         {msg(t, "actions.recheck")}
       </button>
     </div>
@@ -433,7 +447,7 @@ export function Models({
       width={effortOnly ? 245 : 488}
       close={close}
       anchor={anchor}
-      keys={keys}
+      {...(!effortOnly && { keys })}
       restore={restore}
     >
       {effortOnly ? (
@@ -643,7 +657,9 @@ export function Models({
           <div className="currentModel row">
             <div id="modelSelection" className="row grow" aria-live="polite">
               {!active
-                ? msg(t, "models.noMatchingModels")
+                ? loading
+                  ? null
+                  : msg(t, "models.noMatchingModels")
                 : !options.length
                   ? msg(t, "models.startASeparateSession")
                   : existing && active.native.provider !== provider

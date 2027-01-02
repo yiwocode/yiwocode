@@ -229,3 +229,37 @@ fn passive_extension_frames_replace_clear_and_never_answer_questions() {
     );
     assert!(display.display(&widget("a", &["different"])).is_err());
 }
+
+#[test]
+fn live_usage_replaces_pi_samples_and_clears_on_missing_totals() {
+    use crate::domain::display::{Content, Scope};
+    let mut usage = LiveUsage::default();
+    let start = std::time::Instant::now();
+    usage.rate.observe(Some(0), start);
+    let mut read = |seconds, totals| {
+        usage.observe(totals, start + Duration::from_secs(seconds));
+        let mut items = Vec::new();
+        usage.append(&mut items, "turn");
+        items
+            .into_iter()
+            .map(|item| {
+                let Content::Metric { value, scope, .. } = item.content else {
+                    panic!()
+                };
+                assert!(scope == Scope::Turn("turn".into()));
+                (item.key, value)
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    let first = read(2, Some([30, 10]));
+    assert_eq!(first["usage.input"], 30.);
+    assert_eq!(first["rate.elapsed"], 5.);
+    assert_eq!(read(3, Some([30, 10])), first);
+    let next = read(4, Some([70, 36]));
+    assert_eq!(next["usage.output"], 36.);
+    assert_eq!(next["rate.elapsed"], 13.);
+    assert!(read(5, None).is_empty());
+    assert!(!read(6, Some([90, 40])).contains_key("rate.elapsed"));
+    assert_eq!(read(7, Some([95, 42]))["rate.elapsed"], 2.);
+    assert!(read(8, Some([MAX + 1, 50])).is_empty());
+}

@@ -1,5 +1,4 @@
-//! Durable, allowlisted completion facts. No provider text, context content,
-//! cost or elapsed time can cross this boundary.
+//! Allowlisted usage facts. Elapsed rates are transient and never serialized with completion totals.
 use crate::domain::display::{
     Content, Item, MAX,
     Measurement::Native,
@@ -352,4 +351,58 @@ fn binding_items(counts: [Option<u64>; 6]) -> Option<Vec<Item>> {
         });
     }
     Some(items)
+}
+
+/// A sampled output rate including waits, never a generation-only speed.
+/// A binding needs its own first observation, never an assumed zero.
+#[derive(Default)]
+pub(crate) struct ElapsedRate {
+    previous: Option<(std::time::Instant, u64)>,
+    sample: Option<(f64, u64)>,
+}
+
+impl ElapsedRate {
+    pub(crate) fn observe(&mut self, output: Option<u64>, now: std::time::Instant) {
+        let previous = self.previous;
+        self.previous = output.filter(|n| *n <= MAX).map(|n| (now, n));
+        self.sample = previous.and_then(|(start, before)| {
+            let delta = self.previous?.1.checked_sub(before)?;
+            let ms = u64::try_from(now.checked_duration_since(start)?.as_millis()).ok()?;
+            (1..=MAX)
+                .contains(&ms)
+                .then(|| (delta as f64 * 1000. / ms as f64, ms))
+        });
+    }
+
+    pub(crate) fn append(&self, items: &mut Vec<Item>, scope: Scope) {
+        if let Some((value, ms)) = self.sample {
+            items.push(Item {
+                key: "rate.elapsed".into(),
+                content: Content::Metric {
+                    value,
+                    unit: "tokens/s".into(),
+                    scope,
+                    source: crate::domain::display::Measurement::Calculated,
+                    window_ms: Some(ms),
+                    label: None,
+                },
+            });
+        }
+    }
+}
+
+#[test]
+fn elapsed_rate_requires_aligned_samples_and_resets_on_missing_data() {
+    let start = std::time::Instant::now();
+    let later = start + std::time::Duration::from_millis(500);
+    let mut rate = ElapsedRate::default();
+    rate.observe(Some(200), start);
+    assert_eq!(rate.sample, None);
+    rate.observe(Some(210), later);
+    assert_eq!(rate.sample, Some((20., 500)));
+    rate.observe(None, later);
+    rate.observe(Some(300), later);
+    assert_eq!(rate.sample, None);
+    rate.observe(Some(310), later);
+    assert_eq!(rate.sample, None);
 }

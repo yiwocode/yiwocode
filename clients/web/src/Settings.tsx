@@ -394,11 +394,11 @@ export function Settings() {
               [msg(t, "settings.switchPaneFocus"), "F6"],
               [msg(t, "settings.filesCommands"), "@  /"],
               [msg(t, "pane.sendMessage"), v.enter ? "Enter" : mod + " Enter"],
+              [msg(t, "settings.sendAndStartASession"), "Alt Enter"],
               [
-                msg(t, "settings.sendAndStartASession"),
-                v.enter ? mod + " Enter" : "Alt Enter",
+                msg(t, "settings.newLine"),
+                v.enter ? mod + " Enter / Shift Enter" : "Enter / Shift Enter",
               ],
-              [msg(t, "settings.newLine"), "Shift Enter"],
               [msg(t, "settings.back"), "Esc"],
             ].map(([a, b]) => (
               <Pref key={a} name={a}>

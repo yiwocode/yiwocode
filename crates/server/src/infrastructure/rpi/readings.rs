@@ -1,10 +1,11 @@
-//! RPi 0.1.11 terminal usage. Only matching counters in all three final
-//! assistant copies survive. Cost and timing are separate evidence.
+//! Live assistant snapshots are provisional. Only reconciled final
+//! counters can enter completion history.
 use super::{Phase, Rpi, Value};
 use crate::domain::display::{
     Measurement,
     usage::{Count, Usage},
 };
+use crate::infrastructure::coding::{ElapsedRate, NativeTotals};
 use yiwocode_protocol::capabilities::Offer;
 
 const KEYS: [&str; 5] = ["input", "output", "cacheRead", "cacheWrite", "totalTokens"];
@@ -15,9 +16,50 @@ pub(super) struct Readings {
     current: Counters,
     delivered: bool,
     prior: Option<Counters>,
+    live: Option<Counters>,
+    revision: u16,
+    rate: ElapsedRate,
 }
 
 impl Readings {
+    pub(super) fn started(&mut self) {
+        self.rate.observe(Some(0), std::time::Instant::now());
+    }
+
+    pub(super) fn sample(&mut self, raw: &Value, partial: bool) {
+        let mut counts = KEYS.map(|key| raw[key].as_u64());
+        // Streaming snapshots can carry all-zero placeholders before usage arrives.
+        if partial && !counts.iter().flatten().any(|n| *n > 0) {
+            return;
+        }
+        if let Some(prior) = self.prior {
+            for (value, sum) in counts.iter_mut().zip(prior) {
+                *value = sum.and_then(|n| n.checked_add((*value)?));
+            }
+        }
+        if self.live != Some(counts) {
+            self.rate.observe(counts[1], std::time::Instant::now());
+            self.live = Some(counts);
+            self.revision = self.revision.saturating_add(1);
+        }
+    }
+
+    pub(super) fn live(&self, turn: &str, revision: &mut u16) -> Vec<crate::domain::display::Item> {
+        *revision = revision.saturating_add(self.revision).min(1024);
+        if *revision == 1024 {
+            return vec![];
+        }
+        let mut items = self
+            .live
+            .and_then(usage)
+            .and_then(NativeTotals::rpi)
+            .and_then(|report| report.metrics("rpi", turn))
+            .unwrap_or_default();
+        self.rate
+            .append(&mut items, crate::domain::display::Scope::Turn(turn.into()));
+        items
+    }
+
     fn accumulate(&mut self, round: Counters) {
         let totals = self.prior.get_or_insert([Some(0); KEYS.len()]);
         for (sum, value) in totals.iter_mut().zip(round) {
@@ -81,28 +123,32 @@ impl Rpi {
         }
         self.readings.delivered = true;
         self.readings.continue_round();
-        let [input, output, cache_read, cache_write, total] = self.readings.prior?.map(|n| {
-            n.filter(|value| *value <= crate::domain::display::MAX)
-                .map(|tokens| Count {
-                    tokens,
-                    source: Measurement::Native,
-                })
-        });
-        if [input, output, cache_read, cache_write, total]
-            .iter()
-            .all(Option::is_none)
-        {
-            return None;
-        }
-        Some(Usage {
-            input,
-            output,
-            cache_read,
-            cache_write,
-            total,
-            ..Usage::default()
-        })
+        usage(self.readings.prior?)
     }
+}
+
+fn usage(counts: Counters) -> Option<Usage> {
+    let [input, output, cache_read, cache_write, total] = counts.map(|n| {
+        n.filter(|value| *value <= crate::domain::display::MAX)
+            .map(|tokens| Count {
+                tokens,
+                source: Measurement::Native,
+            })
+    });
+    if [input, output, cache_read, cache_write, total]
+        .iter()
+        .all(Option::is_none)
+    {
+        return None;
+    }
+    Some(Usage {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        total,
+        ..Usage::default()
+    })
 }
 
 #[test]
@@ -135,4 +181,28 @@ fn verify_cache_and_total_independently_across_rounds() {
     assert!(usage.cache_read.is_none());
     assert_eq!(usage.cache_write.unwrap().tokens, 0);
     assert_eq!(usage.total.unwrap().tokens, 21);
+}
+
+#[test]
+fn live_usage_replaces_partials_and_keeps_terminal_usage_independent() {
+    use crate::domain::display::Content;
+    use serde_json::json;
+    let mut readings = Readings::default();
+    let mut revision = 0;
+    readings.sample(&json!({"output":0}), true);
+    assert!(readings.live("turn", &mut revision).is_empty());
+    readings.sample(&json!({"output":7}), true);
+    readings.sample(&json!({"output":7}), true);
+    readings.sample(&json!({"output":10}), false);
+    readings.add_round(&json!({"output":10}));
+    readings.sample(&json!({"output":5}), true);
+    let items = readings.live("turn", &mut revision);
+    assert_eq!(revision, 3);
+    assert!(items.iter().any(
+        |i| i.key == "usage.output" && matches!(i.content, Content::Metric { value: 15., .. })
+    ));
+    assert_eq!(readings.prior.unwrap()[1], Some(10));
+    let mut exhausted = 1023;
+    assert!(readings.live("turn", &mut exhausted).is_empty());
+    assert_eq!(exhausted, 1024);
 }

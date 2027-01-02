@@ -1990,22 +1990,30 @@ button.selectedChoice,
   background: var(--tint);
 }
 #modelList {
-  min-height: 115px;
-  max-height: 154px;
+  max-height: 220px;
+  flex-grow: 1;
   overflow: auto;
 }
 #modelList .option small {
   font-size: 11px;
   margin-top: 4px;
 }
+.optGrid > div:last-child {
+  display: flex;
+  flex-direction: column;
+}
+.optGrid > div:last-child > * {
+  flex-shrink: 0;
+}
 .optGrid .segments {
   display: flex;
+  flex-wrap: wrap;
   margin: 0 6px;
 }
 .optGrid .segments button {
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
-  padding: 6px 2px;
+  padding: 6px 4px;
 }
 .optGrid .segments button[aria-pressed="true"] {
   background: var(--bg);
@@ -2060,8 +2068,7 @@ button.selectedChoice,
     max-height: calc(100dvh - 24px);
   }
   #modelList {
-    min-height: 96px;
-    max-height: 152px;
+    max-height: 32dvh;
   }
   .optGrid .segments {
     margin: 0;

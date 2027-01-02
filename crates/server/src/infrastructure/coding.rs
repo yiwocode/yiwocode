@@ -4,7 +4,7 @@ pub(crate) mod display;
 mod totals;
 #[cfg(target_os = "linux")]
 pub(crate) mod workspace;
-pub(crate) use totals::NativeTotals;
+pub(crate) use totals::{ElapsedRate, NativeTotals};
 
 /// Only validated fields for authorized viewers. Do not log these values.
 pub(crate) enum Event {

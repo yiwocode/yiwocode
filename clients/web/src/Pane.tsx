@@ -3,6 +3,7 @@ import { msg } from "./i18n";
 import { region } from "./i18n";
 import {
   approvalKind,
+  compactTokens,
   contextPercent,
   hostAccess,
   withContext,
@@ -2663,6 +2664,13 @@ function Composer({
   const [focused, focus] = useState(false);
   const before = draft.slice(0, caret),
     suffix = draft.slice(caret);
+  function typed(area: HTMLTextAreaElement) {
+    place(area.selectionStart);
+    if (c) c.edit(area.value, true);
+    else edit(area.value);
+    ignore("");
+    move(0);
+  }
   function insert(prefix: string) {
     edit(prefix + suffix);
     place(prefix.length);
@@ -3007,7 +3015,9 @@ function Composer({
                   : msg(t, "pane.askWhenNeeded");
   const active = c?.state.active,
     controls = c?.state.controls;
-  const reading = (key: string) => c?.metrics.items.find((i) => i.key === key);
+  // Session sums from loaded history belong in details, never in the live readout.
+  const reading = (key: string) =>
+    c?.metrics.items.find((i) => i.key === key && !c.metrics.sums.includes(i));
   const metric = (key: string) => reading(key)?.value;
   const estimated = (key: string) => reading(key)?.source === "estimated";
   const speedKey = ["rate.output", "rate.average", "rate.elapsed"].find(
@@ -3040,6 +3050,24 @@ function Composer({
       ? msg(t, "pane.notReported")
       : (estimate ? msg(t, "displaypanel.estimated") + " " : "") + value);
   const contextHint = [
+    tokens !== undefined &&
+      hint(
+        msg(t, "displaypanel.total"),
+        tokens + " tok",
+        estimated("usage.total"),
+      ),
+    incoming !== undefined &&
+      hint(
+        msg(t, "displaypanel.input"),
+        incoming + " tok",
+        estimated("usage.input"),
+      ),
+    outgoing !== undefined &&
+      hint(
+        msg(t, "displaypanel.output"),
+        outgoing + " tok",
+        estimated("usage.output"),
+      ),
     (used !== undefined || percent === undefined) &&
       hint(
         msg(t, "displaypanel.contextUsed"),
@@ -3203,6 +3231,13 @@ function Composer({
         : active
           ? msg(t, "pane.queueMessage")
           : msg(t, "pane.sendMessage");
+  const sendDisabled =
+    disabled ||
+    missingBytes ||
+    !!selecting ||
+    !draft.trim() ||
+    permission === "view" ||
+    (permission === "plan" && (!planning || !!active || !!files.length));
   return (
     <section className="compose paper">
       {missingBytes && (
@@ -3471,15 +3506,22 @@ function Composer({
                 : msg(t, "pane.followUpForFilesForCommands")
           }
           value={draft}
-          onChange={(e) => {
-            place(e.target.selectionStart);
-            if (c) c.edit(e.target.value, true);
-            else edit(e.target.value);
-            ignore("");
-            move(0);
-          }}
+          onChange={(e) => typed(e.currentTarget)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.keyCode === 229 || ime) return;
+            const mod = e.ctrlKey || e.metaKey;
+            if (e.key === "Enter" && mod && (look.value.enter || e.shiftKey)) {
+              e.preventDefault();
+              const area = e.currentTarget;
+              area.setRangeText(
+                "\n",
+                area.selectionStart,
+                area.selectionEnd,
+                "end",
+              );
+              typed(area);
+              return;
+            }
             if (options.length) {
               if (e.key === "Escape") {
                 e.preventDefault();
@@ -3500,7 +3542,6 @@ function Composer({
                 return;
               }
             }
-            const mod = e.ctrlKey || e.metaKey;
             if (
               e.key === "Enter" &&
               !e.shiftKey &&
@@ -3508,8 +3549,7 @@ function Composer({
             ) {
               e.preventDefault();
               if (checking) return toast(msg(t, "agents.waitTarget"));
-              if (!disabled && !selecting && !missingBytes)
-                send((look.value.enter && mod) || e.altKey);
+              if (!disabled && !selecting && !missingBytes) send(e.altKey);
               else if (draft.trim())
                 toast(msg(t, "pane.messageNotSentYourDraftWasKept"));
             }
@@ -3580,23 +3620,17 @@ function Composer({
               />
             </>
           )}
-          <button
-            className="send"
-            aria-label={label}
-            data-hint={label}
-            disabled={
-              disabled ||
-              missingBytes ||
-              !!selecting ||
-              !draft.trim() ||
-              permission === "view" ||
-              (permission === "plan" &&
-                (!planning || !!active || !!files.length))
-            }
-            onClick={() => send(false)}
-          >
-            <Icon name={active ? "list" : "up"} />
-          </button>
+          {(!active || !sendDisabled) && (
+            <button
+              className="send"
+              aria-label={label}
+              data-hint={label}
+              disabled={sendDisabled}
+              onClick={() => send(false)}
+            >
+              <Icon name={active ? "list" : "up"} />
+            </button>
+          )}
         </div>
       </div>
       <div className="row meta">
@@ -3667,15 +3701,24 @@ function Composer({
             outgoing !== undefined) && (
             <span className="tokenCount">
               {tokens !== undefined
-                ? compact(tokens + " tok", estimated("usage.total"))
+                ? compact(
+                    compactTokens(tokens) + " tok",
+                    estimated("usage.total"),
+                  )
                 : [
                     incoming !== undefined
                       ? "↑" +
-                        compact(String(incoming), estimated("usage.input"))
+                        compact(
+                          compactTokens(incoming),
+                          estimated("usage.input"),
+                        )
                       : "",
                     outgoing !== undefined
                       ? "↓" +
-                        compact(String(outgoing), estimated("usage.output"))
+                        compact(
+                          compactTokens(outgoing),
+                          estimated("usage.output"),
+                        )
                       : "",
                   ]
                     .filter(Boolean)
@@ -3692,7 +3735,7 @@ function Composer({
           />
           {percent == null
             ? used !== undefined
-              ? compact(used + " tok", estimated("context.used"))
+              ? compact(compactTokens(used) + " tok", estimated("context.used"))
               : "—"
             : compact(
                 contextPercent(percent),

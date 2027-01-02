@@ -1223,3 +1223,40 @@ async fn codex_session_model_requires_the_empty_native_acknowledgement() {
         );
     }
 }
+
+#[tokio::test]
+async fn live_usage_advances_without_capacity_changes() {
+    let (mut live, _peer) = active().await;
+    let usage = |output: u64| {
+        let tokens = json!({"inputTokens":2,"outputTokens":output,"cachedInputTokens":0,"totalTokens":output+2,"reasoningOutputTokens":0});
+        json!({"method":"thread/tokenUsage/updated","params":{"threadId":"thread","turnId":"turn","tokenUsage":{"total":tokens,"last":tokens}}})
+    };
+    live.event(usage(1)).unwrap();
+    assert_eq!(live.window(), Some((1, None)));
+    assert_eq!(live.live_usage().len(), 5);
+    live.event(usage(1)).unwrap();
+    assert_eq!(live.window(), Some((1, None)));
+    tokio::time::sleep(Duration::from_millis(3)).await;
+    live.event(usage(4)).unwrap();
+    assert!(
+        live.live_usage()
+            .iter()
+            .any(|item| item.key == "rate.elapsed")
+    );
+    assert_eq!(live.window(), Some((2, None)));
+    live.event(usage(2)).unwrap();
+    assert!(live.live_usage().is_empty());
+    assert_eq!(live.window(), Some((3, None)));
+
+    live.event(usage(6)).unwrap();
+    assert_eq!(live.live_usage().len(), 5);
+    let mut invalid = usage(7);
+    invalid["params"]["tokenUsage"]["total"]["cacheWriteInputTokens"] =
+        json!(9_007_199_254_740_993_u64);
+    live.event(invalid).unwrap();
+    assert!(live.live_usage().is_empty());
+    assert_eq!(live.window(), Some((5, None)));
+    live.event(usage(8)).unwrap();
+    assert_eq!(live.window(), Some((6, None)));
+    assert_eq!(live.live_usage().len(), 5);
+}

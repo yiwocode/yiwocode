@@ -200,6 +200,9 @@ for (const width of [1440, 390])
           await expect(dialog.locator("#modelList .option")).toHaveCount(2);
           await expect(dialog).not.toContainText("思考显示");
           await expect(dialog.locator(".segments")).toHaveCount(1);
+          const [, top, , height] = await rect(".intensity");
+          const [, footer] = await rect(".currentModel");
+          expect(footer! - top! - height!).toBeLessThan(24);
           await dialog.locator(".intensity button").last().click();
           await page.keyboard.press("Escape");
           await expect(draft).toBeFocused();
@@ -1061,6 +1064,8 @@ test("thinking and display", async ({ page }) => {
       turnId = "d".repeat(32),
       bindingId = "binding" + sid,
       attribution = { actor: { actorId: "lin", clientKind: "web" } };
+    let updated = false;
+    let splitCounts = false;
     let snapshotAhead = false,
       races = 0,
       answer = false,
@@ -1153,15 +1158,29 @@ test("thinking and display", async ({ page }) => {
                 scope: "turn",
                 source: "native",
                 turnId,
-                value: 36.2,
+                value: updated ? 157.21 : 36.2,
                 unit: "tok/s",
               },
+              ...(splitCounts
+                ? [
+                    { key: "usage.input", value: 30100 },
+                    { key: "usage.output", value: 300 },
+                  ]
+                : [{ key: "usage.total", value: updated ? 1250000 : 15400 }]
+              ).map((count) => ({
+                ...count,
+                kind: "metric",
+                scope: "turn",
+                source: "native",
+                turnId,
+                unit: "tokens",
+              })),
               {
                 key: "context.percent",
                 kind: "metric",
                 scope: "binding",
-                source: "native",
-                value: 45,
+                source: splitCounts ? "estimated" : "native",
+                value: splitCounts ? 3.1 : 45,
                 unit: "%",
               },
             ],
@@ -1194,6 +1213,12 @@ test("thinking and display", async ({ page }) => {
     await meter.locator(".meter").hover();
     await expect(page.locator("#tip")).toContainText("45%");
     await expect(page.locator("#tip")).toContainText("36.2 tok/s");
+    await expect(meter).toContainText("15.4K tok");
+    await expect(page.locator(".bar .stop")).toBeVisible();
+    await expect(page.locator(".bar .stop + .send")).toHaveCount(0);
+    updated = true;
+    await expect(meter).toContainText("1.25M tok");
+    await expect(meter).toContainText("157.21 tok/s");
     const bottom = () =>
       page
         .locator(".log")
@@ -1261,6 +1286,16 @@ test("thinking and display", async ({ page }) => {
     await expect(body).toHaveCount(0);
     await peek.click();
     await expect(body).toContainText("thought");
+    splitCounts = true;
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(meter).toContainText("↑30.1K ↓300");
+      await expect(meter).toContainText("≈3.1%");
+      await expect(meter.locator("i")).toBeVisible();
+      expect(
+        await meter.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBe(0);
+    }
   });
 });
 test("suggestions follow caret and dismiss when focus leaves", async ({
@@ -1495,6 +1530,59 @@ for (const legacy of [false, true])
       });
     },
   );
+
+test("effort discovery offers retry only after failure", async ({ page }) => {
+  await run(page, async (writes) => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      "**/native*",
+      async (route) => {
+        await pending;
+        await route.fulfill({ status: 503, json: {} });
+      },
+      { times: 1 },
+    );
+    await page.locator('[data-hint="思考强度"]').click();
+    const menu = page.locator(".menu");
+    await expect(menu.locator(".spin")).toBeVisible();
+    const retry = menu.getByRole("button", { name: "重新检查" });
+    const early = await retry.count();
+    release();
+    expect(early).toBe(0);
+    await retry.click();
+    await expect(menu.locator(".option").first()).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.locator(".option").first()).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(page.locator(".box textarea")).toBeFocused();
+    expect(writes).toEqual([]);
+  });
+});
+
+test("default editor inserts Ctrl and Shift newlines without sending", async ({
+  page,
+}) => {
+  await run(page, async (writes) => {
+    const draft = page.locator(".box textarea");
+    await draft.fill("aaXXbb");
+    await draft.evaluate((el: HTMLTextAreaElement) =>
+      el.setSelectionRange(2, 4),
+    );
+    await draft.press("Control+Enter");
+    await expect(draft).toHaveValue("aa\nbb");
+    await draft.press("Shift+Enter");
+    await expect(draft).toHaveValue("aa\n\nbb");
+    await draft.fill("/");
+    await draft.press("Control+Enter");
+    await expect(draft).toHaveValue("/\n");
+    expect(writes).toEqual([]);
+  });
+});
 
 test("a session with startup-only reasoning keeps its level across pointer and keyboard input", async ({
   page,

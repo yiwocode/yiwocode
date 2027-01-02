@@ -837,7 +837,7 @@ export const zhHans = {
   "settings.settings": "设置",
   "settings.conversation": "对话",
   "settings.enterToSend": "Enter 发送消息",
-  "settings.shiftEnterForANewLine": "Shift + Enter 换行。",
+  "settings.shiftEnterForANewLine": "Ctrl / ⌘ + Enter 或 Shift + Enter 换行。",
   "settings.enterForANewLineCtrlEnter": "Enter 换行，Ctrl / ⌘ + Enter 发送。",
   "settings.showExecutionSteps": "显示执行步骤",
   "settings.showFileOperationsAndTestRunsIn":

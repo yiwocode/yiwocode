@@ -47,7 +47,10 @@ impl Codex {
                     }
                     return Err(CodexError::Protocol);
                 };
-                let value = raw.as_u64().ok_or(CodexError::Protocol)? as f64;
+                let value = raw
+                    .as_u64()
+                    .filter(|&n| n <= crate::domain::display::MAX)
+                    .ok_or(CodexError::Protocol)? as f64;
                 if group == "total" {
                     if self.usage.iter().any(|old| old.key == key &&
                         matches!(old.content, Content::Metric {value: before,..} if before > value)) {

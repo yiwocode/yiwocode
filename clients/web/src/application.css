@@ -75,15 +75,6 @@ select {
   overflow-wrap: anywhere;
   min-width: 0;
 }
-.menu:has(.optGrid) .optGrid {
-  min-height: min(342px, 48dvh);
-}
-@media (max-width: 650px) {
-  .menu:has(.optGrid) .optGrid {
-    min-height: min(358px, 48dvh);
-  }
-}
-
 .loc.match {
   background: color-mix(in srgb, var(--orange) 20%, transparent);
 }
@@ -376,6 +367,9 @@ select {
   min-width: 0;
 }
 .meta .runDetails {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   margin-inline-start: auto;
   white-space: nowrap;
 }
@@ -515,9 +509,6 @@ select {
     width: 78px;
     height: 78px;
     font-size: 15px;
-  }
-  .meta .runDetails i {
-    display: none;
   }
 }
 @media (max-width: 650px) {

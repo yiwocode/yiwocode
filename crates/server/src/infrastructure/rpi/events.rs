@@ -242,6 +242,7 @@ impl Rpi {
             (Phase::Agent, Some("agent_start")) => self.phase = Phase::Turn,
             (Phase::Turn, Some("turn_start")) => {
                 self.phase = Phase::Message;
+                self.readings.started();
                 event = Some(TurnStarted);
             }
             (Phase::Continue, Some("turn_start")) => self.phase = Phase::Message,
@@ -277,6 +278,9 @@ impl Rpi {
                         return Err(RpiError::Protocol);
                     }
                 }
+                if let Some(usage) = msg.get("usage").or_else(|| update["partial"].get("usage")) {
+                    self.readings.sample(usage, true);
+                }
                 match update["type"].as_str() {
                     Some("text_delta") => {
                         let delta = update["delta"].as_str().ok_or(RpiError::Protocol)?;
@@ -300,6 +304,7 @@ impl Rpi {
                 if self.coding && self.assistant(msg) && msg["stopReason"] == "toolUse" =>
             {
                 self.cycle.start(msg, &self.text)?;
+                self.readings.sample(&msg["usage"], false);
                 self.readings.add_round(&msg["usage"]);
                 self.output.push_str(&self.text);
                 self.text.clear();
@@ -309,6 +314,9 @@ impl Rpi {
                 let outcome = self.reconcile(msg)?;
                 if self.coding {
                     self.cycle.record(msg)?;
+                }
+                if outcome == Outcome::Stop {
+                    self.readings.sample(&msg["usage"], false);
                 }
                 self.readings.begin(&msg["usage"]);
                 self.outcome = Some(outcome);

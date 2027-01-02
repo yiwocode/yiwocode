@@ -1039,10 +1039,13 @@ impl Running {
         match &self.process {
             Live::Codex(live) => live
                 .window()
-                .map(|(rev, tokens)| (rev, Reading::Window(tokens))),
+                .map(|(rev, tokens)| (rev, Reading::Window(tokens, live.live_usage()))),
             Live::Pi(live) => {
                 let (rev, context) = live.reading();
-                Some((rev, Reading::Context(context, live.display())))
+                Some((
+                    rev,
+                    Reading::Context(context, live.display(&self.target.turn)),
+                ))
             }
             Live::Acp(live) => {
                 let (revision, context) = live.reading();
@@ -1053,7 +1056,7 @@ impl Running {
                 Some((revision, Reading::Step(step)))
             }
             Live::Rpi(live) => live
-                .reading()
+                .reading(&self.target.turn)
                 .map(|(rev, items)| (rev, Reading::Extensions(items))),
             Live::Grok(_) | Live::Claude(_) => None,
         }

@@ -614,10 +614,12 @@ export function useConversation(
         display,
         state.bindingId,
         connection && !state.shared && !state.archived ? history : [],
+        state.active?.turnId,
       ),
     [
       display,
       state.bindingId,
+      state.active?.turnId,
       history,
       !!connection,
       state.shared,

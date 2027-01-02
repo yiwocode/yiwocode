@@ -59,6 +59,7 @@ pub(crate) struct Live {
     acknowledged: bool,
     message_started: bool,
     window: (u16, Option<u64>),
+    rate: crate::infrastructure::coding::ElapsedRate,
     diff: Option<(u32, [u8; 32])>,
     frames: usize,
     bytes_left: usize,
@@ -175,6 +176,7 @@ impl Live {
             acknowledged: false,
             message_started: false,
             window: (0, None),
+            rate: Default::default(),
             diff: None,
             frames: 0,
             bytes_left: 16 * 1024 * 1024,
@@ -543,6 +545,16 @@ impl Live {
             .then_some(self.window)
     }
 
+    pub(crate) fn live_usage(&self) -> Vec<crate::domain::display::Item> {
+        if !matches!(self.window(), Some((1..=1023, _))) {
+            return Vec::new();
+        }
+        let mut items = self.adapter.thread_usage().to_vec();
+        self.rate
+            .append(&mut items, crate::domain::display::Scope::Binding);
+        items
+    }
+
     fn event(&mut self, frame: Value) -> Result<Option<Event>> {
         let p = &frame["params"];
         let Some(method) = frame["method"].as_str() else {
@@ -656,6 +668,7 @@ impl Live {
             "thread/tokenUsage/updated" => {
                 if self.adapter.phase == Phase::Active && p["turnId"] == self.adapter.turn {
                     let usage = &p["tokenUsage"];
+                    let previous = self.adapter.thread_usage().to_vec();
                     let limit = if self.adapter.update_usage(usage).is_ok() {
                         usage["modelContextWindow"]
                             .as_u64()
@@ -665,9 +678,16 @@ impl Live {
                         self.adapter.usage.clear();
                         None
                     };
-                    // Reserve the final serial for a clear if a peer churns limits.
-                    let (revision, previous) = self.window;
-                    if limit != previous && revision < 1024 {
+                    let changed = previous != self.adapter.thread_usage();
+                    if changed {
+                        let output = (!self.adapter.thread_usage().is_empty())
+                            .then(|| usage["total"]["outputTokens"].as_u64())
+                            .flatten();
+                        self.rate.observe(output, std::time::Instant::now());
+                    }
+                    // Reserve the last serial for a full clear.
+                    let (revision, capacity) = self.window;
+                    if (limit != capacity || changed) && revision < 1024 {
                         self.window = (revision + 1, if revision == 1023 { None } else { limit });
                     }
                 }

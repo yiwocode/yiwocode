@@ -31,12 +31,13 @@ for (const key of ["approve", "deny", "input", "steer", "follow"]) {
       const tooLong = "x".repeat(4097);
       await button(steer ? "Steer" : "Follow up").click();
       const submit = page.locator("button.send:not(.stop)");
+      await expect(submit).toHaveCount(0);
+      await page.locator(".box textarea").fill(tooLong);
       await expect(submit).toHaveAccessibleName(
         steer ? "Send steering message" : "Send follow-up",
       );
-      await expect(submit).toBeDisabled();
-      await page.locator(".box textarea").fill(tooLong);
-      await page.locator("button.send:not(.stop)").click();
+      await expect(submit).toBeEnabled();
+      await submit.click();
       await expect(page.locator("#notice")).toContainText("4096");
       await expect(page.locator(".box textarea")).toHaveValue(tooLong);
       await page.locator(".box textarea").fill("live message");

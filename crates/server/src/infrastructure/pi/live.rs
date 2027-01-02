@@ -146,6 +146,7 @@ enum Frame {
     Context {
         used: Option<u64>,
         limit: u64,
+        totals: Option<[u64; 2]>,
     },
     Consumed {
         attempt: String,
@@ -436,6 +437,7 @@ async fn initialize(
         receipt: Receipt::default(),
         interrupted: false,
         revision: 1,
+        usage: LiveUsage::default(),
         used,
         limit,
         bytes: 0,
@@ -490,6 +492,32 @@ pub(crate) enum LimitFailure {
     Context,
 }
 
+#[derive(Default)]
+struct LiveUsage {
+    totals: Option<[u64; 2]>,
+    rate: crate::infrastructure::coding::ElapsedRate,
+}
+
+impl LiveUsage {
+    fn observe(&mut self, totals: Option<[u64; 2]>, now: std::time::Instant) {
+        let totals = totals.filter(|[input, output]| *input <= MAX && *output <= MAX);
+        if totals.is_none() || self.totals != totals {
+            self.rate.observe(totals.map(|pair| pair[1]), now);
+            self.totals = totals;
+        }
+    }
+
+    fn append(&self, items: &mut Vec<crate::domain::display::Item>, turn: &str) {
+        if let Some([input, output]) = self.totals
+            && let Some(counts) = (NativeTotals::Pi { input, output }).metrics("pi", turn)
+        {
+            items.extend(counts);
+            self.rate
+                .append(items, crate::domain::display::Scope::Turn(turn.into()));
+        }
+    }
+}
+
 pub(crate) struct Live {
     dialogs: dialogs::Dialogs,
     #[cfg(target_os = "linux")]
@@ -514,6 +542,7 @@ pub(crate) struct Live {
     receipt: Receipt,
     interrupted: bool,
     revision: u16,
+    usage: LiveUsage,
     used: Option<u64>,
     limit: u64,
     bytes: usize,
@@ -537,7 +566,7 @@ impl Live {
         )
         .await?
     }
-    pub(crate) fn display(&self) -> Vec<crate::domain::display::Item> {
+    pub(crate) fn display(&self, turn: &str) -> Vec<crate::domain::display::Item> {
         use crate::domain::display::{Content, Item, Kind};
         let mut items = self
             .extensions
@@ -551,6 +580,9 @@ impl Live {
                     text: format!("Pi · Retry {}", self.retry),
                 },
             });
+        }
+        if self.revision < 1024 {
+            self.usage.append(&mut items, turn);
         }
         items
     }
@@ -676,6 +708,7 @@ impl Live {
                 .await;
         }
         self.turn = Some(turn.into());
+        self.usage.rate.observe(Some(0), std::time::Instant::now());
         self.pipe.send(json!({"type":"start","text":text,"images":images,"turn":turn,"attempt":attempt,"generation":self.generation})).await
     }
     // Only used after an SDK end, history validation and process exit.
@@ -885,9 +918,12 @@ impl Live {
                 self.compressing = true;
                 self.advance_reading()?;
             }
-            Frame::Context { used, limit }
-                if limit == self.limit && used.is_none_or(|n| n <= MAX) =>
-            {
+            Frame::Context {
+                used,
+                limit,
+                totals,
+            } if limit == self.limit && used.is_none_or(|n| n <= MAX) => {
+                self.usage.observe(totals, std::time::Instant::now());
                 self.used = used;
                 self.compressing = false;
                 self.advance_reading()?;

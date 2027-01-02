@@ -744,6 +744,13 @@ if (!id) {
     reason,
     inputs = 0,
     outputs = 0;
+  // Carry the same cumulative observations on existing context frames.
+  // An incomplete summary leaves the whole turn's usage unknown.
+  const reportContext = () => {
+    const totals = [inputs, outputs].every(n => Number.isSafeInteger(n) && n >= 0)
+      ? [inputs, outputs] : null;
+    send("context", { ...context(), totals });
+  };
   let childReceipt, child, gate, parentEntry;
   let compressing = false;
   let summaryEntry;
@@ -777,7 +784,7 @@ if (!id) {
         }
       }
       compressing = false;
-      send("context", context());
+      reportContext();
     }
   });
   const extension = extensionUI();
@@ -1035,7 +1042,7 @@ if (!id) {
         inputs += m.usage.input;
         outputs += m.usage.output;
       }
-      send("context", context());
+      reportContext();
     }
   });
   const removed = [];

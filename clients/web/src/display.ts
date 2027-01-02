@@ -366,8 +366,11 @@ export function runMetrics(
     timestamp: string;
     usage?: Reading[];
   }[],
+  activeTurn?: string,
 ) {
-  const items = [...(display?.items ?? [])];
+  const items = (display?.items ?? []).filter(
+    (i) => !activeTurn || i.scope !== "turn" || i.turnId === activeTurn,
+  );
   const completions = events.filter(
     (e) => e.type === "turn.completed" && e.binding === binding,
   );
@@ -375,8 +378,8 @@ export function runMetrics(
   const liveTurn = items.find(
     (i) => i.scope === "turn" && i.kind === "metric",
   )?.turnId;
-  const turnId = liveTurn ?? last?.turnId;
-  if (last && last.turnId === turnId) {
+  const turnId = activeTurn ?? liveTurn ?? last?.turnId;
+  if (!activeTurn && last && last.turnId === turnId) {
     for (const item of last.usage ?? []) {
       if (!items.some((i) => identity(i) === identity(item))) items.push(item);
     }
@@ -452,6 +455,18 @@ export function runMetrics(
     count: completions.length,
     turnId,
   };
+}
+
+export function compactTokens(tokens: number) {
+  if (tokens < 1000) return String(tokens);
+  const units = ["K", "M", "B", "T", "Q"];
+  let value = tokens / 1000;
+  let index = 0;
+  while (Number(value.toPrecision(3)) >= 1000 && index < units.length - 1) {
+    value /= 1000;
+    index++;
+  }
+  return Number(value.toPrecision(3)) + units[index]!;
 }
 
 export function contextPercent(percent: number) {

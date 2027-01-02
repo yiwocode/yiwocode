@@ -362,11 +362,19 @@ impl Live {
         Ok(())
     }
 
-    pub(crate) fn reading(&self) -> Option<(u16, Vec<crate::domain::display::Item>)> {
+    pub(crate) fn reading(&self, turn: &str) -> Option<(u16, Vec<crate::domain::display::Item>)> {
         #[cfg(target_os = "linux")]
-        return self.tools.as_ref()?.reading();
+        let extensions = self.tools.as_ref().and_then(gate::Gate::reading);
         #[cfg(not(target_os = "linux"))]
-        None
+        let extensions: Option<(u16, Vec<crate::domain::display::Item>)> = None;
+        let (mut revision, mut items) = extensions.unwrap_or_default();
+        let usage = self.rpc.readings.live(turn, &mut revision);
+        if revision == 1024 {
+            items.clear();
+        } else {
+            items.extend(usage);
+        }
+        (revision > 0).then_some((revision, items))
     }
 
     async fn read_frame(&mut self) -> Result<Value> {

@@ -887,7 +887,8 @@ export const en = {
   "settings.settings": "Settings",
   "settings.conversation": "Conversation",
   "settings.enterToSend": "Enter to send",
-  "settings.shiftEnterForANewLine": "Shift + Enter for a new line.",
+  "settings.shiftEnterForANewLine":
+    "Ctrl / ⌘ + Enter or Shift + Enter for a new line.",
   "settings.enterForANewLineCtrlEnter":
     "Enter for a new line, Ctrl / ⌘ + Enter to send.",
   "settings.showExecutionSteps": "Show execution steps",

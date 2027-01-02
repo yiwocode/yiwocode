@@ -11,6 +11,7 @@ import {
   withContext,
   runMetrics,
   contextPercent,
+  compactTokens,
 } from "./display";
 
 test("versioned adapter readings preserve scopes and disappear on a stale binding", () => {
@@ -256,6 +257,10 @@ test("session metrics recover native usage without crossing bindings or double-c
   expect(runMetrics(undefined, "b", [{ ...end, usage: [] }, end]).sums).toEqual(
     [],
   );
+  const active = runMetrics(live, "b", history, "running");
+  expect(active.items.filter((i) => i.scope === "turn")).toEqual([]);
+  expect(active.items.find((i) => i.scope === "binding")?.value).toBe(71);
+  expect(active.items.some((i) => i.key === "rate.elapsed")).toBe(false);
   expect(contextPercent(0.534)).toBe("0.5%");
   expect(contextPercent(0.002)).toBe("<0.1%");
   expect(contextPercent(0)).toBe("0%");
@@ -353,4 +358,12 @@ test("ordered thinking is scoped to the matching aggregate and its event cursor"
   expect(
     parseDisplay(frame, "s", "b", 42, { turnId, revision: 7, parts }),
   ).toBeUndefined();
+});
+
+test("token units promote rounded boundaries and preserve zero", () => {
+  expect(
+    [0, 999, 1000, 1250, 999499, 999999, 1210000, 2000000000].map(
+      compactTokens,
+    ),
+  ).toEqual(["0", "999", "1K", "1.25K", "999K", "1M", "1.21M", "2B"]);
 });
