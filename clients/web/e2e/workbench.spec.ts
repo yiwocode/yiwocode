@@ -1660,7 +1660,7 @@ test("a session with startup-only reasoning keeps its level across pointer and k
     const level = page.locator('[data-hint="思考强度"]');
     await level.click();
     const menu = page.locator("#layer");
-    await expect(menu).toContainText("请另开会话");
+    await expect(menu).not.toContainText("另开会话");
     await expect(menu.locator(".option")).toHaveCount(1);
     await menu.locator(".option").click();
     await expect(level).toContainText("低");
@@ -1668,8 +1668,16 @@ test("a session with startup-only reasoning keeps its level across pointer and k
     const other = menu
       .locator("#modelList .option")
       .filter({ hasText: "Second" });
-    await expect(other).toBeDisabled();
+    await expect(menu.locator("#modelList .option")).toHaveCount(1);
+    await expect(other).toHaveCount(0);
+    await expect(menu).not.toContainText("另开会话");
     const search = menu.locator("#modelSearch");
+    await search.fill("Second");
+    await expect(menu.locator("#modelList .option")).toHaveCount(0);
+    await search.press("Enter");
+    await expect(search).toBeVisible();
+    await search.clear();
+    await expect(menu.locator("#modelList .option")).toHaveText("Example");
     await search.press("ArrowDown");
     await search.press("Enter");
     await page.keyboard.press("Escape");

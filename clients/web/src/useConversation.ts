@@ -11,7 +11,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { runMetrics, type Display } from "./display";
+import { hasTokenCount, runMetrics, type Display } from "./display";
 import { Failure, IdentityChanged, type Identity } from "./api";
 import { advance, hasEvidence, initial } from "./replay";
 import { draftScope, snapshot, type Snapshot } from "./sessions";
@@ -608,22 +608,23 @@ export function useConversation(
 
   const display = connection ? connection.display : undefined;
   const history = state.native ? state.activity : state.events;
+  const canShowHistory = !!connection && !state.shared && !state.archived;
   const metrics = useMemo(
     () =>
       runMetrics(
         display,
         state.bindingId,
-        connection && !state.shared && !state.archived ? history : [],
+        canShowHistory ? history : [],
         state.active?.turnId,
+        canShowHistory ? state.lastUsage : undefined,
       ),
     [
       display,
       state.bindingId,
       state.active?.turnId,
       history,
-      !!connection,
-      state.shared,
-      state.archived,
+      canShowHistory,
+      state.lastUsage,
     ],
   );
   // Count only visible assistant text while the provider has no token
@@ -634,10 +635,7 @@ export function useConversation(
     !state.archived &&
     (state.active?.state === "running" || state.active?.state === "accepted") &&
     !metrics.items.some(
-      (item) =>
-        item.scope !== "session" &&
-        ["usage.input", "usage.output", "usage.total"].includes(item.key) &&
-        item.value !== undefined,
+      (item) => !metrics.sums.includes(item) && hasTokenCount(item),
     )
       ? state.active.turnId
       : undefined;

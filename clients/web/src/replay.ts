@@ -1,4 +1,10 @@
-import { historicalReadings, usageText, type Reading } from "./display";
+import {
+  hasTokenCount,
+  type LastUsage,
+  historicalReadings,
+  usageText,
+  type Reading,
+} from "./display";
 import { parseDisplay, type Display } from "./display";
 import { Failure, record, request, text, type Identity } from "./api";
 import {
@@ -43,6 +49,8 @@ export type Timeline = Snapshot & {
     omitted?: boolean;
   })[];
   high: number;
+  lastUsage?: LastUsage | undefined;
+  usageBefore?: number;
 };
 export function initial(room: Snapshot): Timeline {
   return { ...room, events: [], activity: [], high: room.through };
@@ -482,6 +490,38 @@ export function applyPage(
         frames.length === Math.min(previous.through, limit),
     );
   else check(frames.length > 0 || high === previous.through);
+  // A long answer can evict the last completion from the visible activity
+  // window. Keep just its verified counters, model and timestamps with this timeline.
+  if (next.native && !next.shared && !next.archived) {
+    const end = next.events.findLast(
+      (e) =>
+        e.type === "turn.completed" &&
+        e.binding === next.bindingId &&
+        e.usage?.some(hasTokenCount),
+    );
+    if (end?.usage && (!next.lastUsage || end.seq > next.lastUsage.end.seq)) {
+      delete next.usageBefore;
+      const { seq, type, turnId, timestamp, usage } = end;
+      next.lastUsage = {
+        end: {
+          seq,
+          type,
+          turnId,
+          turnModel: end.turnModel,
+          timestamp,
+          binding: next.bindingId,
+          usage,
+        },
+      };
+    }
+    const sample = next.lastUsage;
+    if (sample && !sample.started) {
+      const started = next.activity.find(
+        (e) => e.type === "turn.started" && e.turnId === sample.end.turnId,
+      );
+      if (started) next.lastUsage = { ...sample, started: started.timestamp };
+    }
+  } else delete next.lastUsage;
   next.events = next.events.slice(-64);
   next.activity = activityWindow(next.activity);
   // A native answer may still be anchored in activity after the recent
@@ -534,11 +574,40 @@ async function backfill(user: Identity, state: Timeline, target: number) {
   if (!state.native || state.shared) return state;
   for (let pageIndex = 0; pageIndex < 4; pageIndex++) {
     const first = state.activity[0];
+    // On reload a single turn can fill the whole activity window.
+    // Continue past it one page per poll without expanding visible history.
+    const sample = state.lastUsage;
+    const seekUsage =
+      !state.archived &&
+      (!sample ||
+        (!sample.started &&
+          sample.end.usage?.some(
+            (i) => i.key === "usage.output" && i.scope === "turn",
+          )));
+    if (first && state.activity.length >= activityLimit && seekUsage) {
+      const before = state.usageBefore ?? first.seq;
+      if (before <= 1) break;
+      const prior = await page(
+        user,
+        { ...state, through: before - 1, events: [], activity: [] },
+        true,
+      );
+      return {
+        ...state,
+        lastUsage: prior.lastUsage,
+        usageBefore: prior.activity.some(
+          (e) => e.binding && e.binding !== state.bindingId,
+        )
+          ? 1
+          : (prior.activity[0]?.seq ?? 1),
+      };
+    }
     if (
       !first ||
       first.seq === 1 ||
       state.activity.length >= activityLimit ||
       (hasEvidence(state) &&
+        !seekUsage &&
         first.seq <= target &&
         (!Number.isFinite(target) || !first.fragment) &&
         (!oldest ||
@@ -557,6 +626,7 @@ async function backfill(user: Identity, state: Timeline, target: number) {
     state = {
       ...state,
       high: prior.high,
+      lastUsage: prior.lastUsage,
       activity: activityWindow(activity),
       events: [...prior.events, ...state.events].slice(-64),
     };

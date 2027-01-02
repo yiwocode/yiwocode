@@ -1,6 +1,7 @@
 import { sendCommand, content, readReceipt, validAnswer } from "./commands";
 import { expect, test, vi } from "vitest";
 import { advance, applyPage, hasEvidence, initial } from "./replay";
+import { runMetrics } from "./display";
 import { parseSnapshot } from "./sessions";
 
 const scope = { serverId: "a", sessionId: "s", epoch: "e" };
@@ -1234,3 +1235,128 @@ test("Grok rate limits retain the uncertain dispatch", () => {
     rateLimited: true,
   });
 });
+
+test.each(["running", "idle", "absent"])(
+  "restore previous usage past a full activity window (%s)",
+  async (mode) => {
+    const sid = "f".repeat(32);
+    const user = {
+      state: "authenticated" as const,
+      serverId: "a",
+      username: "reader",
+      deviceId: "b",
+      csrfToken: "test",
+    };
+    const binding = {
+      ...nativeTimeline().native,
+      profileId: "codex",
+      profileRevision: 1,
+      bindingId: "b",
+    };
+    const from = { ...attribution, execution: binding };
+    const total = {
+      kind: "metric",
+      key: "usage.output",
+      scope: "turn",
+      turnId: "old",
+      value: 42,
+      source: "native",
+      unit: "tokens",
+    };
+    const events = Array.from({ length: 641 }, (_, i) => ({
+      ...first,
+      sessionId: sid,
+      seq: i + 1,
+      attribution:
+        i < 2
+          ? { ...from, execution: { ...binding, turnModel: "override" } }
+          : from,
+      turnId: i < 2 ? "old" : "running",
+      timestamp: i === 0 ? "2026-12-18T09:00:00Z" : first.timestamp,
+      type:
+        i === 0
+          ? "turn.started"
+          : i === 1 || (i === 640 && mode !== "running")
+            ? "turn.completed"
+            : "tool.started",
+      itemId: i < 2 ? "" : "tool-" + i,
+      payload:
+        i === 0
+          ? { revision: 1 }
+          : i === 1
+            ? mode === "absent"
+              ? { revision: 2 }
+              : { revision: 2, usage: { bindingId: "b", items: [total] } }
+            : i === 640 && mode !== "running"
+              ? { revision: 3 }
+              : { name: "Command" },
+    }));
+    const frame = {
+      ...scope,
+      sessionId: sid,
+      throughSeq: events.length,
+      revision: 3,
+      binding,
+      activeTurn:
+        mode === "running"
+          ? { turnId: "running", state: "running", attribution: from }
+          : null,
+      openItems: [],
+      recentItems: [],
+    };
+    const seed = initial(parseSnapshot(frame, "a", sid));
+    const cursors: number[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const path = new URL(url, "http://localhost/");
+      if (path.pathname.endsWith("/snapshot")) return Response.json(frame);
+      const after = Number(path.searchParams.get("afterSeq"));
+      const limit = Number(path.searchParams.get("limit"));
+      if (after < events.length) cursors.push(after);
+      const items = events.slice(after, after + limit);
+      return Response.json({
+        ...scope,
+        sessionId: sid,
+        highSeq: events.length,
+        throughSeq: after + items.length,
+        items,
+      });
+    });
+    try {
+      let state = seed;
+      for (let i = 0; i < 8; i++) state = (await advance(user, state)).next;
+      expect(cursors).toEqual([
+        577, 513, 449, 385, 321, 257, 193, 129, 65, 1, 0,
+      ]);
+      expect(state.activity).toHaveLength(512);
+      expect(state.activity.some((e) => e.usage)).toBe(false);
+      const previous = runMetrics(
+        undefined,
+        "b",
+        state.activity,
+        state.active?.turnId,
+        state.lastUsage,
+      );
+      if (mode === "absent") {
+        expect(previous.previous).toBe(false);
+        expect(previous.items.some((i) => i.key.startsWith("usage."))).toBe(
+          false,
+        );
+        return;
+      }
+      expect(previous.previous).toBe(true);
+      expect(previous.turnModel).toBe("override");
+      expect(previous.items.find((e) => e.key === "rate.elapsed")?.value).toBe(
+        14,
+      );
+      expect(previous.items.find((e) => e.key === "usage.output")?.value).toBe(
+        42,
+      );
+      expect(previous.sums).toEqual([]);
+      expect(
+        runMetrics(undefined, "other", [], "running", state.lastUsage).items,
+      ).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

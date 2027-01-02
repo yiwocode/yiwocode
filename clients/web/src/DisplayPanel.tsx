@@ -233,9 +233,10 @@ export function Metrics({
           <small>
             {(current
               ? c.state.active?.turnModel
-              : c.state.activity.findLast(
+              : (c.metrics.turnModel ??
+                c.state.activity.findLast(
                   (e) => e.turnId === turnId && e.turnModel,
-                )?.turnModel) ?? target?.model}
+                )?.turnModel)) ?? target?.model}
           </small>
         </div>
         {!!keys.length && (
@@ -248,6 +249,9 @@ export function Metrics({
           </button>
         )}
       </div>
+      {c.metrics.previous && (
+        <p className="info">{msg(t, "pane.previousUsageHint")}</p>
+      )}
       {c.progress && (
         <p className="info">
           {c.progress} · {msg(t, "pane.usagePending")}

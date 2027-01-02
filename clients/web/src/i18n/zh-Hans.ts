@@ -500,7 +500,6 @@ export const zhHans = {
   "models.hooks": "钩子",
   "models.theseAreConfigurationCountsCheckGrokInspect":
     "以上是配置项数量。请在主机上通过 grok inspect 核对实际启用的工具。",
-  "models.startASeparateSession": "需另开会话",
   "models.recheckAGYRolesOnTheHost": "请在主机核对 AGY 角色。",
   "models.agyAgent": "AGY 角色",
   "models.defaultAgent": "默认角色",
@@ -1646,6 +1645,8 @@ export const zhHans = {
   "pane.pastRequest": "这项请求仍需单独审批。",
   "pane.usageLoaded": "已加载轮次",
   "pane.usageLast": "最近一轮",
+  "pane.previousUsage": "上次",
+  "pane.previousUsageHint": "当前显示上次上报的用量。收到新数据后自动更新。",
   "pane.waitingUsage": "等待用量上报",
   "pane.outputCharacters": "已输出 {count} 个字符",
   "pane.usagePending": "收到 Agent 的用量数据后显示令牌数和速度。",

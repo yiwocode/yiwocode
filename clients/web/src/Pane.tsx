@@ -1368,9 +1368,11 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
   // Editing a long draft must not rebuild every historical message on each keystroke.
   const hasDraft = !!draft;
   const timeline = useMemo(() => {
+    const turnModels = new Map<string, string>();
     const timing = new Map<string, { start: number; end?: number }>();
     for (const e of state.native ? state.activity : state.events) {
       if (!e.turnId) continue;
+      if (e.turnModel) turnModels.set(e.turnId, e.turnModel);
       const time = Date.parse(e.timestamp);
       if (!Number.isFinite(time)) continue;
       if (!timing.has(e.turnId)) timing.set(e.turnId, { start: time });
@@ -1730,6 +1732,7 @@ function Reader({ initial, secondary }: { initial: Room; secondary: boolean }) {
                 <small>
                   {message?.turnModel ??
                     active?.turnModel ??
+                    turnModels.get(id) ??
                     (same ? target?.model : profile)}
                   {Number.isFinite(time) && (
                     <>
@@ -3050,6 +3053,7 @@ function Composer({
       ? msg(t, "pane.notReported")
       : (estimate ? msg(t, "displaypanel.estimated") + " " : "") + value);
   const contextHint = [
+    c?.metrics.previous && msg(t, "pane.previousUsage"),
     c?.progress,
     tokens !== undefined &&
       hint(
@@ -3576,6 +3580,13 @@ function Composer({
               {...{ user, project, model, provider, effort, selectedProfile }}
               select={select}
               existing={!!c}
+              checking={live?.loading}
+              recheck={live?.refresh}
+              handoffTargets={
+                !active && !restricted && !c?.state.handoff && c?.ready
+                  ? live?.report?.composer?.handoffTargets
+                  : undefined
+              }
               allowed={(id, level, agent) =>
                 agent !== provider
                   ? (live?.report?.composer?.handoffTargets?.includes(agent) ??
@@ -3689,6 +3700,7 @@ function Composer({
           aria-description={contextHint}
           onClick={() => showPanel("context")}
         >
+          {c?.metrics.previous && <span>{msg(t, "pane.previousUsage")}</span>}
           {c?.progress && <span>{c.progress}</span>}
           {speed !== undefined && (
             <i>
@@ -4307,19 +4319,18 @@ function TurnSettings({
     (signal) => capabilities(user, project, c.state, signal),
     c.state.bindingId,
   );
+  const loading = !list || live?.loading;
   const models =
-    list?.value?.models.filter(
-      (m) =>
-        (!live?.report && list?.value?.composer?.catalogModels) ||
-        availableModel(live?.report, target.model, m.id),
-    ) ?? [];
+    !loading && list?.value
+      ? list.value.models.flatMap((m) => {
+          const efforts = m.efforts.filter((v) =>
+            availableModel(live?.report, target.model, m.id, v),
+          );
+          return efforts.length ? [{ ...m, efforts }] : [];
+        })
+      : [];
   const selected = models.find((m) => m.id === name);
-  const efforts =
-    selected?.efforts.filter(
-      (v) =>
-        (!live?.report && list?.value?.composer?.catalogModels) ||
-        availableModel(live?.report, target.model, name, v),
-    ) ?? [];
+  const efforts = selected?.efforts ?? [];
   const value = efforts.includes(strength) ? strength : efforts[0];
   return (
     <Popup title={msg(t, "pane.thisTurnOnly3")} close={close} restore={restore}>
@@ -4339,7 +4350,7 @@ function TurnSettings({
         <select
           id="onceModel"
           aria-label={msg(t, "pane.turnModel")}
-          aria-busy={!list}
+          aria-busy={loading}
           value={selected?.id ?? ""}
           onChange={(e) => {
             choose(e.target.value);
@@ -4350,7 +4361,7 @@ function TurnSettings({
         >
           {!selected && (
             <option disabled value="">
-              {name}
+              {msg(t, loading ? "agents.checking" : "models.chooseModel")}
             </option>
           )}
           {models.map((m) => (
@@ -4380,7 +4391,7 @@ function TurnSettings({
           ))}
         </select>
       </div>
-      {list && !value && (
+      {!loading && !value && (
         <p className="banner">{msg(t, "pane.checkModelAvailability")}</p>
       )}
       <div className="actions">

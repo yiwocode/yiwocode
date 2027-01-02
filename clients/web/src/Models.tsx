@@ -2,6 +2,7 @@ import { useStudio } from "./Studio";
 import { msg, type Copy } from "./i18n";
 import {
   useImperativeHandle,
+  useMemo,
   useEffect,
   useRef,
   useState,
@@ -155,6 +156,9 @@ export type ModelProps = {
   effort: string;
   select: (choice: ModelChoice) => void;
   existing?: boolean;
+  checking?: boolean | undefined;
+  recheck?: (() => void) | undefined;
+  handoffTargets?: Provider[] | undefined;
   allowed?: (id: string, level: string, agent: Provider) => boolean;
   selectedProfile?: Profile | undefined;
   restore?: HTMLElement | null;
@@ -255,6 +259,9 @@ export function Models({
   effort,
   select,
   existing,
+  checking,
+  recheck,
+  handoffTargets,
   allowed,
   selectedProfile,
   restore,
@@ -264,7 +271,16 @@ export function Models({
 }: ModelProps & { anchor: Anchor; effortOnly: boolean; close: () => void }) {
   const t = useText();
   const { configure } = useStudio();
-  const { listed: providers } = useAgents();
+  const { listed } = useAgents();
+  const providers = useMemo(
+    () =>
+      existing
+        ? listed.filter(
+            (name) => name === provider || handoffTargets?.includes(name),
+          )
+        : listed,
+    [existing, listed, provider, handoffTargets],
+  );
   const [selectedTab, group] = useState(provider),
     [role, setRole] = useState(
       provider === "agy" ? (selectedProfile?.revision ?? 0) : 0,
@@ -291,52 +307,46 @@ export function Models({
     }
     return () => ctl.abort();
   }, [user, project, tab, all, retry, providers]);
+  // Search, keyboard movement and the effort menu use the same selectable rows.
   const items = (all ? providers : [tab]).flatMap((name) => {
     const native = catalog[name];
-    return native
-      ? native.models
-          .filter(
-            (m) =>
-              !query ||
-              (m.id + " " + agentNames[name]).toLowerCase().includes(query),
-          )
-          .map((m) => ({ native, m }))
-      : [];
+    if (checking || native?.status !== "ready") return [];
+    return native.models.flatMap((m) => {
+      if (
+        query &&
+        !(m.id + " " + agentNames[name]).toLowerCase().includes(query)
+      )
+        return [];
+      const options = m.efforts.filter(
+        (level) => !allowed || allowed(m.id, level, name),
+      );
+      return options.length ? [{ native, m, options }] : [];
+    });
   });
   const active = items[index] ?? items[0],
     native = catalog[tab],
-    current = native?.models.find((m) => m.id === model);
-  function levelsFor(item: typeof active) {
-    return (
-      item?.m.efforts.filter(
-        (level) => !allowed || allowed(item.m.id, level, item.native.provider),
-      ) ?? []
-    );
-  }
+    currentIndex = items.findIndex(
+      (item) => item.m.id === model && item.native.provider === provider,
+    ),
+    current = items[currentIndex];
   function levelFor(item: typeof active) {
-    const levels = levelsFor(item);
+    const levels = item?.options ?? [];
     return levels.includes(pending)
       ? pending
       : item && levels.includes(item.m.defaultEffort)
         ? item.m.defaultEffort
         : (levels[0] ?? "");
   }
-  const options = levelsFor(active),
+  const options = active?.options ?? [],
     value = levelFor(active);
   useEffect(() => {
-    if (!all && native)
-      move(
-        Math.max(
-          0,
-          native.models.findIndex((m) => m.id === model),
-        ),
-      );
-  }, [native, all, model]);
+    if (!all) move(Math.max(0, currentIndex));
+  }, [all, currentIndex, tab]);
   useEffect(() => {
     list.current?.querySelector(".hi")?.scrollIntoView({ block: "nearest" });
   }, [index]);
   function accept(item: typeof active, level: string) {
-    if (item && levelsFor(item).includes(level)) {
+    if (item?.options.includes(level)) {
       const normal = profileOf(item.native, item.m, level);
       if (!existing && item.native.provider === "agy" && role) {
         const found = item.native.agyAgents.find((a) => a.revision === role);
@@ -408,13 +418,19 @@ export function Models({
     } else return;
     e.preventDefault();
   }
-  const loading = all
-    ? providers.some((name) => catalog[name] === undefined)
-    : native === undefined;
+  const loading =
+    checking ||
+    (all
+      ? providers.some((name) => catalog[name] === undefined)
+      : native === undefined);
   const unavailable = loading ? (
     <div className="modelCaption row" role="status">
       <i className="spin" />
       {msg(t, "agents.checking")}
+    </div>
+  ) : all && providers.every((name) => catalog[name]?.status === "ready") ? (
+    <div className="modelCaption" role="status">
+      {msg(t, "models.noMatchingModels")}
     </div>
   ) : (
     <div className="modelCaption">
@@ -428,6 +444,7 @@ export function Models({
           event.currentTarget
             .closest<HTMLElement>('[role="dialog"]')
             ?.focus({ preventScroll: true });
+          recheck?.();
           store({});
           refresh((n) => n + 1);
         }}
@@ -453,24 +470,16 @@ export function Models({
       {effortOnly ? (
         <>
           <Section>{msg(t, "models.thinkingLevel")}</Section>
-          {current && native
-            ? levelsFor({ native, m: current }).map((l) => (
+          {current
+            ? current.options.map((l) => (
                 <Option
                   key={l}
                   label={level(l, t)}
                   tail={tick(l === effort)}
-                  onClick={() => accept({ native, m: current }, l)}
+                  onClick={() => accept(current, l)}
                 />
               ))
             : unavailable}
-          {current &&
-            native &&
-            levelsFor({ native, m: current }).length <
-              current.efforts.length && (
-              <p className="small mute">
-                {msg(t, "pane.modelNotAvailableForThisSessionStart")}
-              </p>
-            )}
         </>
       ) : (
         <>
@@ -558,15 +567,8 @@ export function Models({
                       <Option
                         key={item.native.provider + item.m.id}
                         label={item.m.id}
-                        disabled={!levelsFor(item).length}
                         onHover={() => move(i)}
-                        detail={
-                          !levelsFor(item).length
-                            ? msg(t, "models.startASeparateSession")
-                            : all
-                              ? agentNames[item.native.provider]
-                              : null
-                        }
+                        detail={all ? agentNames[item.native.provider] : null}
                         active={item === active}
                         onClick={() => accept(item, levelFor(item))}
                         tail={tick(
@@ -614,61 +616,63 @@ export function Models({
               )}
               {!existing &&
                 !all &&
-                native?.profiles.map((p) => (
-                  <button
-                    key={p.slot}
-                    className="option savedProfile"
-                    disabled={
-                      !native.models.some(
-                        (m) =>
-                          m.id === p.model &&
-                          m.serviceRevision === p.serviceRevision &&
-                          m.efforts.includes(p.effort),
-                      )
-                    }
-                    onClick={() => {
-                      select({ native, profile: p });
-                      close();
-                    }}
+                native?.status === "ready" &&
+                native.profiles
+                  .filter((p) =>
+                    items.some(
+                      ({ m, options }) =>
+                        m.id === p.model &&
+                        m.serviceRevision === p.serviceRevision &&
+                        options.includes(p.effort),
+                    ),
+                  )
+                  .map((p) => (
+                    <button
+                      key={p.slot}
+                      className="option savedProfile"
+                      onClick={() => {
+                        select({ native, profile: p });
+                        close();
+                      }}
+                    >
+                      {p.name} · {p.model} · {level(p.effort, t)}
+                    </button>
+                  ))}
+              {active && (
+                <>
+                  {rule}
+                  <Section>{msg(t, "models.thinkingLevel")}</Section>
+                  <div
+                    ref={levels}
+                    className="segments intensity"
+                    role="group"
+                    aria-label={msg(t, "models.thinkingLevel")}
                   >
-                    {p.name} · {p.model} · {level(p.effort, t)}
-                  </button>
-                ))}
-              {rule}
-              <Section>{msg(t, "models.thinkingLevel")}</Section>
-              <div
-                ref={levels}
-                className="segments intensity"
-                role="group"
-                aria-label={msg(t, "models.thinkingLevel")}
-              >
-                {options.map((l) => (
-                  <button
-                    key={l}
-                    aria-pressed={value === l}
-                    onClick={() => choose(l)}
-                  >
-                    {level(l, t)}
-                  </button>
-                ))}
+                    {options.map((l) => (
+                      <button
+                        key={l}
+                        aria-pressed={value === l}
+                        onClick={() => choose(l)}
+                      >
+                        {level(l, t)}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+          {active && (
+            <div className="currentModel row">
+              <div id="modelSelection" className="row grow" aria-live="polite">
+                {existing && active.native.provider !== provider
+                  ? msg(t, "models.previewHandoffBeforeSwitching")
+                  : msg(t, "models.clickAModelToApply") + level(value, t)}
+                {spacer}
               </div>
+              <span className="small">↵ {msg(t, "models.select")}</span>
             </div>
-          </div>
-          <div className="currentModel row">
-            <div id="modelSelection" className="row grow" aria-live="polite">
-              {!active
-                ? loading
-                  ? null
-                  : msg(t, "models.noMatchingModels")
-                : !options.length
-                  ? msg(t, "models.startASeparateSession")
-                  : existing && active.native.provider !== provider
-                    ? msg(t, "models.previewHandoffBeforeSwitching")
-                    : msg(t, "models.clickAModelToApply") + level(value, t)}
-              {spacer}
-            </div>
-            <span className="small">↵ {msg(t, "models.select")}</span>
-          </div>
+          )}
         </>
       )}
     </Popup>

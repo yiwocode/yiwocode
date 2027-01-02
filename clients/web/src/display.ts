@@ -354,41 +354,73 @@ export function historicalUsage(raw: unknown, origin: unknown, turn: string) {
   return usageText(historicalReadings(raw, origin, turn));
 }
 
+export function hasTokenCount(i: Reading) {
+  return (
+    i.kind === "metric" &&
+    i.value !== undefined &&
+    ["usage.input", "usage.output", "usage.total"].includes(i.key)
+  );
+}
+
+type UsageEvent = {
+  turnModel?: string | undefined;
+  type: string;
+  turnId: string;
+  binding?: string;
+  timestamp: string;
+  usage?: Reading[];
+};
+
+export type LastUsage = {
+  end: UsageEvent & { seq: number };
+  started?: string;
+};
+
 // Merge only verified completion facts from this binding. A binding counter
 // is already cumulative. Never add it to per-turn samples.
 export function runMetrics(
   display: Display | undefined,
   binding: string,
-  events: readonly {
-    type: string;
-    turnId: string;
-    binding?: string;
-    timestamp: string;
-    usage?: Reading[];
-  }[],
+  events: readonly UsageEvent[],
   activeTurn?: string,
+  retained?: LastUsage,
 ) {
-  const items = (display?.items ?? []).filter(
+  let items = (display?.items ?? []).filter(
     (i) => !activeTurn || i.scope !== "turn" || i.turnId === activeTurn,
   );
   const completions = events.filter(
     (e) => e.type === "turn.completed" && e.binding === binding,
   );
-  const last = completions.at(-1);
+  const latest = completions.at(-1);
+  // Keep a completed sample together, under its own turn ID. A new count
+  // (including zero) replaces it as a unit, never inheriting an old rate.
+  const cached = retained?.end.binding === binding ? retained : undefined;
+  const prior = !items.some(hasTokenCount)
+    ? (completions.findLast((e) => e.usage?.some(hasTokenCount)) ?? cached?.end)
+    : undefined;
+  const previous = !!prior && (!!activeTurn || prior.turnId !== latest?.turnId);
+  if (previous) {
+    items = items.filter(
+      (i) =>
+        i.kind !== "metric" ||
+        i.key.startsWith("context.") ||
+        i.key.startsWith("ext."),
+    );
+  }
+  const last = prior ?? latest;
   const liveTurn = items.find(
     (i) => i.scope === "turn" && i.kind === "metric",
   )?.turnId;
-  const turnId = activeTurn ?? liveTurn ?? last?.turnId;
-  if (!activeTurn && last && last.turnId === turnId) {
+  const turnId = prior?.turnId ?? activeTurn ?? liveTurn ?? last?.turnId;
+  if ((!activeTurn || previous) && last && last.turnId === turnId) {
     for (const item of last.usage ?? []) {
       if (!items.some((i) => identity(i) === identity(item))) items.push(item);
     }
-    const start = events.find(
-      (e) => e.type === "turn.started" && e.turnId === turnId,
-    );
-    const ms = start
-      ? Date.parse(last.timestamp) - Date.parse(start.timestamp)
-      : 0;
+    const start =
+      events.find((e) => e.type === "turn.started" && e.turnId === turnId)
+        ?.timestamp ??
+      (cached?.end.turnId === turnId ? cached?.started : undefined);
+    const ms = start ? Date.parse(last.timestamp) - Date.parse(start) : 0;
     if (ms > 0 && Number.isSafeInteger(ms)) {
       const output = items.find(
         (i) =>
@@ -421,7 +453,7 @@ export function runMetrics(
     }
   }
   const sums: Reading[] = [];
-  for (const sample of last?.usage ?? []) {
+  for (const sample of latest?.usage ?? []) {
     if (
       sample.scope !== "turn" ||
       sample.unit !== "tokens" ||
@@ -453,7 +485,9 @@ export function runMetrics(
     items: [...items, ...sums],
     sums,
     count: completions.length,
+    previous,
     turnId,
+    turnModel: last?.turnId === turnId ? last?.turnModel : undefined,
   };
 }
 

@@ -523,7 +523,6 @@ export const en = {
   "models.hooks": "Hooks",
   "models.theseAreConfigurationCountsCheckGrokInspect":
     "These are configuration counts. Check grok inspect on the host for active tools.",
-  "models.startASeparateSession": "Start a separate session",
   "models.recheckAGYRolesOnTheHost": "Recheck AGY roles on the host.",
   "models.agyAgent": "AGY agent",
   "models.defaultAgent": "Default agent",
@@ -1741,6 +1740,9 @@ export const en = {
   "pane.pastRequest": "This request requires a separate decision.",
   "pane.usageLoaded": "Loaded turns",
   "pane.usageLast": "Last turn",
+  "pane.previousUsage": "Previous",
+  "pane.previousUsageHint":
+    "Showing the last reported usage until new data arrives.",
   "pane.waitingUsage": "Awaiting usage",
   "pane.outputCharacters": "Output · {count} chars",
   "pane.usagePending":

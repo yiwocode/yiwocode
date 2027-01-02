@@ -257,6 +257,18 @@ test("session metrics recover native usage without crossing bindings or double-c
   expect(runMetrics(undefined, "b", [{ ...end, usage: [] }, end]).sums).toEqual(
     [],
   );
+  const pending = runMetrics(undefined, "b", history, "running");
+  expect(pending.turnId).toBe("new");
+  expect(pending.items.find((i) => i.key === "rate.elapsed")?.value).toBe(8);
+  expect(pending.items.find((i) => i.scope === "turn")?.value).toBe(24);
+  expect(pending.sums).toEqual(sums);
+  const gap = [...history, { ...end, turnId: "gap", usage: [] }];
+  expect(runMetrics(undefined, "b", gap).turnId).toBe("new");
+  expect(runMetrics(undefined, "b", gap).sums).toEqual([]);
+  const zero = { ...count, turnId: "running", value: 0 };
+  const updated = runMetrics({ ...live, items: [zero] }, "b", gap, "running");
+  expect(updated.turnId).toBe("running");
+  expect(updated.items).toEqual([zero]);
   const active = runMetrics(live, "b", history, "running");
   expect(active.items.filter((i) => i.scope === "turn")).toEqual([]);
   expect(active.items.find((i) => i.scope === "binding")?.value).toBe(71);
