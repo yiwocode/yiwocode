@@ -626,7 +626,38 @@ export function useConversation(
       state.archived,
     ],
   );
+  // Count only visible assistant text while the provider has no token
+  // sample. History totals, tool output and thinking are separate.
+  const waitingTurn =
+    connected &&
+    !state.shared &&
+    !state.archived &&
+    (state.active?.state === "running" || state.active?.state === "accepted") &&
+    !metrics.items.some(
+      (item) =>
+        item.scope !== "session" &&
+        ["usage.input", "usage.output", "usage.total"].includes(item.key) &&
+        item.value !== undefined,
+    )
+      ? state.active.turnId
+      : undefined;
+  const progress = useMemo(() => {
+    if (!waitingTurn) return;
+    let count = 0;
+    for (const message of state.messages) {
+      if (message.turnId !== waitingTurn || message.role !== "assistant")
+        continue;
+      // Count Unicode code points without allocating an array of characters.
+      for (let i = 0; i < message.text.length; count++) {
+        i += message.text.codePointAt(i)! > 0xffff ? 2 : 1;
+      }
+    }
+    return count
+      ? msg(t, "pane.outputCharacters", { count })
+      : msg(t, "pane.waitingUsage");
+  }, [waitingTurn, state.messages, t]);
   return {
+    progress,
     metrics,
     permission,
     changePermission,

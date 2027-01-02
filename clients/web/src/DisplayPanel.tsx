@@ -248,6 +248,11 @@ export function Metrics({
           </button>
         )}
       </div>
+      {c.progress && (
+        <p className="info">
+          {c.progress} · {msg(t, "pane.usagePending")}
+        </p>
+      )}
       {(hasTurn || hasTotal) && (
         <div className="between mt runtimeScope">
           <div className="segments">
@@ -339,7 +344,9 @@ export function Metrics({
           )}
         </div>
       ) : (
-        <p className="banner mute">{msg(t, "pane.usageEmpty")}</p>
+        !c.progress && (
+          <p className="banner mute">{msg(t, "pane.usageEmpty")}</p>
+        )
       )}
       {!!context.length && (
         <>
@@ -416,7 +423,7 @@ export function Metrics({
       {!context.length && !items.some((i) => i.key === "context.state") && (
         <p className="info">{msg(t, "displaypanel.missingContext")}</p>
       )}
-      {!items.length && (
+      {!items.length && !c.progress && (
         <p className="info">{msg(t, "inspector.unknownAwaitingReadings")}</p>
       )}
       {customize && (

@@ -112,7 +112,9 @@ function load(key: string): Presentation | undefined {
         : {}),
       theme: data.theme,
       language: preference(data.language, data.zh),
-      enter: data.enter,
+      // Legacy preferences predate Ctrl+Enter as a line break. Only a
+      // choice saved with the new bindings can opt out of Enter to send.
+      enter: data.composerKeys !== 2 || data.enter,
       thinking:
         data.thinking === "fixed" || data.thinking === "status"
           ? data.thinking
@@ -229,7 +231,10 @@ export function usePresentation(owner: string) {
         if (next.preferred && !next.agents?.includes(next.preferred.agent))
           delete next.preferred;
       }
-      localStorage.setItem(saved.key, JSON.stringify(next));
+      localStorage.setItem(
+        saved.key,
+        JSON.stringify({ ...next, composerKeys: 2 }),
+      );
     } catch {
       return false;
     }

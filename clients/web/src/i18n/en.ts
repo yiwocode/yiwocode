@@ -1741,6 +1741,10 @@ export const en = {
   "pane.pastRequest": "This request requires a separate decision.",
   "pane.usageLoaded": "Loaded turns",
   "pane.usageLast": "Last turn",
+  "pane.waitingUsage": "Awaiting usage",
+  "pane.outputCharacters": "Output · {count} chars",
+  "pane.usagePending":
+    "Token counts and speed appear when the agent reports usage.",
   "pane.usageEmpty": "Waiting for usage data",
   "pane.usageTokens": "Tokens",
   "pane.autoFailed":

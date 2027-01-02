@@ -3050,6 +3050,7 @@ function Composer({
       ? msg(t, "pane.notReported")
       : (estimate ? msg(t, "displaypanel.estimated") + " " : "") + value);
   const contextHint = [
+    c?.progress,
     tokens !== undefined &&
       hint(
         msg(t, "displaypanel.total"),
@@ -3688,6 +3689,7 @@ function Composer({
           aria-description={contextHint}
           onClick={() => showPanel("context")}
         >
+          {c?.progress && <span>{c.progress}</span>}
           {speed !== undefined && (
             <i>
               {compact(
@@ -3736,12 +3738,16 @@ function Composer({
           {percent == null
             ? used !== undefined
               ? compact(compactTokens(used) + " tok", estimated("context.used"))
-              : "—"
+              : active
+                ? null
+                : "—"
             : compact(
                 contextPercent(percent),
                 derivedEstimate("context.percent"),
               )}
-          <span className="detailText">{msg(t, "inspector.runDetails")}</span>
+          <span className={active ? undefined : "detailText"}>
+            {msg(t, "inspector.runDetails")}
+          </span>
         </button>
       </div>
       {open?.name === "branches" && project ? (

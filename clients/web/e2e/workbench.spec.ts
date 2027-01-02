@@ -1064,6 +1064,7 @@ test("thinking and display", async ({ page }) => {
       turnId = "d".repeat(32),
       bindingId = "binding" + sid,
       attribution = { actor: { actorId: "lin", clientKind: "web" } };
+    let reporting = false;
     let updated = false;
     let splitCounts = false;
     let snapshotAhead = false,
@@ -1151,39 +1152,41 @@ test("thinking and display", async ({ page }) => {
             sessionId: sid,
             bindingId,
             throughSeq: answer || snapshotAhead ? 2 : 0,
-            items: [
-              {
-                key: "rate.output",
-                kind: "metric",
-                scope: "turn",
-                source: "native",
-                turnId,
-                value: updated ? 157.21 : 36.2,
-                unit: "tok/s",
-              },
-              ...(splitCounts
-                ? [
-                    { key: "usage.input", value: 30100 },
-                    { key: "usage.output", value: 300 },
-                  ]
-                : [{ key: "usage.total", value: updated ? 1250000 : 15400 }]
-              ).map((count) => ({
-                ...count,
-                kind: "metric",
-                scope: "turn",
-                source: "native",
-                turnId,
-                unit: "tokens",
-              })),
-              {
-                key: "context.percent",
-                kind: "metric",
-                scope: "binding",
-                source: splitCounts ? "estimated" : "native",
-                value: splitCounts ? 3.1 : 45,
-                unit: "%",
-              },
-            ],
+            items: !reporting
+              ? []
+              : [
+                  {
+                    key: "rate.output",
+                    kind: "metric",
+                    scope: "turn",
+                    source: "native",
+                    turnId,
+                    value: updated ? 157.21 : 36.2,
+                    unit: "tok/s",
+                  },
+                  ...(splitCounts
+                    ? [
+                        { key: "usage.input", value: 30100 },
+                        { key: "usage.output", value: 300 },
+                      ]
+                    : [{ key: "usage.total", value: updated ? 1250000 : 15400 }]
+                  ).map((count) => ({
+                    ...count,
+                    kind: "metric",
+                    scope: "turn",
+                    source: "native",
+                    turnId,
+                    unit: "tokens",
+                  })),
+                  {
+                    key: "context.percent",
+                    kind: "metric",
+                    scope: "binding",
+                    source: splitCounts ? "estimated" : "native",
+                    value: splitCounts ? 3.1 : 45,
+                    unit: "%",
+                  },
+                ],
             thinking: {
               status: state,
               text: "thought\n".repeat(20),
@@ -1208,7 +1211,10 @@ test("thinking and display", async ({ page }) => {
     await page.locator(".thinkPref").click();
     await page.locator(".menu .option").first().click();
     const meter = page.locator(".runDetails");
+    await expect(meter).toContainText("等待用量上报");
+    reporting = true;
     await expect(meter).toContainText("36.2 tok/s");
+    await expect(meter).not.toContainText("等待用量上报");
     await expect(meter).toContainText("45%");
     await meter.locator(".meter").hover();
     await expect(page.locator("#tip")).toContainText("45%");
@@ -1286,11 +1292,21 @@ test("thinking and display", async ({ page }) => {
     await expect(body).toHaveCount(0);
     await peek.click();
     await expect(body).toContainText("thought");
+    reporting = false;
+    await expect(meter).toContainText("已输出 450 个字符");
+    await expect(meter).not.toContainText("tok");
+    await meter.click();
+    await expect(page.locator("[data-readings]")).toContainText(
+      "已输出 450 个字符",
+    );
+    await page.keyboard.press("Escape");
+    reporting = true;
     splitCounts = true;
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 });
       await expect(meter).toContainText("↑30.1K ↓300");
       await expect(meter).toContainText("≈3.1%");
+      await expect(meter.getByText("运行详情")).toBeVisible();
       await expect(meter.locator("i")).toBeVisible();
       expect(
         await meter.evaluate((el) => el.scrollWidth - el.clientWidth),
@@ -1560,6 +1576,37 @@ test("effort discovery offers retry only after failure", async ({ page }) => {
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
     await expect(page.locator(".box textarea")).toBeFocused();
+    expect(writes).toEqual([]);
+  });
+});
+
+test("returning editors use Enter until a new shortcut is chosen", async ({
+  page,
+}) => {
+  await run(page, async (writes) => {
+    await page.evaluate(() => {
+      const key = Object.keys(localStorage).find((k) =>
+        k.startsWith("yiwo.appearance."),
+      )!;
+      const saved = JSON.parse(localStorage.getItem(key)!);
+      localStorage.setItem(
+        key,
+        JSON.stringify({ agents: saved.agents, enter: false, theme: "dark" }),
+      );
+    });
+    await page.reload();
+    const draft = page.locator("#main .box textarea");
+    await draft.fill("one");
+    await draft.press("Control+Enter");
+    await expect(draft).toHaveValue("one\n");
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const toggle = page.getByRole("switch", { name: "Enter 发送消息" });
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await toggle.click();
+    await page.reload();
+    await draft.fill("two");
+    await draft.press("Enter");
+    await expect(draft).toHaveValue("two\n");
     expect(writes).toEqual([]);
   });
 });
